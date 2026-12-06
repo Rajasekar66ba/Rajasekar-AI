@@ -101,7 +101,8 @@ private fun RajasekarApp(onSpeak: (String) -> Unit) {
         Surface(modifier = Modifier.fillMaxSize(), color = Navy) {
             Column(Modifier.fillMaxSize()) {
                 Header(status)
-                when (tab) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when (tab) {
                     "Home" -> HomeScreen(
                         onOpen = { tab = it },
                         onMode = { mode = it; tab = "Chat" },
@@ -151,8 +152,8 @@ private fun RajasekarApp(onSpeak: (String) -> Unit) {
                         speakReplies = prefs.getBoolean("speak_replies", false),
                         onSpeakReplies = { prefs.edit().putBoolean("speak_replies", it).apply() }
                     )
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 NavigationBar(containerColor = Color(0xFF081A2A), contentColor = Cyan) {
                     listOf("Home", "Chat", "Memory", "Tools", "Profile").forEach { item ->
                         NavigationBarItem(
@@ -201,7 +202,7 @@ private fun Header(status: String) {
 @Composable
 private fun HomeScreen(onOpen: (String) -> Unit, onMode: (String) -> Unit, onVoice: () -> Unit) {
     LazyColumn(
-        modifier = Modifier.fillMaxWidth().weight(1f),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -307,7 +308,7 @@ private fun ChatScreen(
     input: String, onInput: (String) -> Unit, busy: Boolean,
     onSend: () -> Unit, onMic: () -> Unit
 ) {
-    Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         ScrollableTabRow(selectedTabIndex = listOf("Bestie", "Research", "Planner", "Writer").indexOf(mode).coerceAtLeast(0),
             containerColor = Navy, contentColor = Cyan, edgePadding = 0.dp) {
             listOf("Bestie", "Research", "Planner", "Writer").forEach { name ->
@@ -351,7 +352,7 @@ private fun ChatScreen(
 
 @Composable
 private fun MemoryScreen(count: Int, onClear: () -> Unit) {
-    Column(Modifier.fillMaxWidth().weight(1f).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("PERSONAL MEMORY", color = Cyan, fontSize = 21.sp, fontWeight = FontWeight.Bold)
         Text("Conversation history is saved locally on this phone.", color = Muted)
         InfoCard("Saved chat messages", count.toString())
@@ -374,7 +375,7 @@ private fun ToolsScreen() {
         "Health & Fitness" to "Keep personal wellness notes",
         "Files & Knowledge" to "Organize documents and saved information"
     )
-    LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("PERSONAL ASSISTANT HUB", color = Cyan, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
         items(names) { (name, desc) ->
             Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
@@ -390,7 +391,7 @@ private fun ToolsScreen() {
 
 @Composable
 private fun ProfileScreen(speakReplies: Boolean, onSpeakReplies: (Boolean) -> Unit) {
-    Column(Modifier.fillMaxWidth().weight(1f).padding(18.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
+    Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         Text("MY PROFILE", color = Cyan, fontSize = 21.sp, fontWeight = FontWeight.Bold)
         InfoCard("Assistant", "RAJASEKAR AI")
         InfoCard("Language", "Tamil • Tanglish • English (voice input currently English India)")
