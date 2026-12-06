@@ -1,0 +1,422 @@
+package com.rajasekar.bestie
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+private val Navy = Color(0xFF061321)
+private val Panel = Color(0xFF0B2032)
+private val Cyan = Color(0xFF36D9FF)
+private val Muted = Color(0xFF9BB6C8)
+
+class MainActivity : ComponentActivity() {
+    private var tts: TextToSpeech? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) tts?.language = Locale("en", "IN")
+        }
+        setContent { RajasekarApp(onSpeak = { text ->
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "rajasekar-ai")
+        }) }
+    }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+}
+
+@Composable
+private fun RajasekarApp(onSpeak: (String) -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("rajasekar_ai", 0) }
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableStateOf("Home") }
+    var mode by remember { mutableStateOf("Bestie") }
+    var input by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("Ready") }
+    var messages by remember {
+        mutableStateOf(
+            prefs.getString("chat", null)?.let { ChatStore.decode(it) }
+                ?: listOf(ChatMessage("assistant", "Hello! I'm RAJASEKAR AI. How can I help you today?"))
+        )
+    }
+
+    val speechLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) input = spoken
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to JARVIS")
+            }
+            runCatching { speechLauncher.launch(intent) }.onFailure { status = "Speech recognition unavailable" }
+        } else status = "Microphone permission not granted"
+    }
+
+    MaterialTheme(colorScheme = darkColorScheme(
+        primary = Cyan, background = Navy, surface = Panel,
+        onBackground = Color.White, onSurface = Color.White
+    )) {
+        Surface(modifier = Modifier.fillMaxSize(), color = Navy) {
+            Column(Modifier.fillMaxSize()) {
+                Header(status)
+                when (tab) {
+                    "Home" -> HomeScreen(
+                        onOpen = { tab = it },
+                        onMode = { mode = it; tab = "Chat" },
+                        onVoice = {
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to JARVIS")
+                                }
+                                runCatching { speechLauncher.launch(intent) }.onFailure { status = "Speech recognition unavailable" }
+                            } else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            tab = "Chat"
+                        }
+                    )
+                    "Chat" -> ChatScreen(
+                        mode = mode, onMode = { mode = it }, messages = messages,
+                        input = input, onInput = { input = it }, busy = busy,
+                        onSend = {
+                            val prompt = input.trim()
+                            if (prompt.isNotEmpty() && !busy) {
+                                val updated = messages + ChatMessage("user", prompt)
+                                messages = updated
+                                input = ""
+                                prefs.edit().putString("chat", ChatStore.encode(updated)).apply()
+                                busy = true
+                                status = "Thinking"
+                                scope.launch {
+                                    val answer = Api.ask(context, updated, mode)
+                                    val finalMessages = messages + ChatMessage("assistant", answer)
+                                    messages = finalMessages
+                                    prefs.edit().putString("chat", ChatStore.encode(finalMessages)).apply()
+                                    busy = false
+                                    status = "Ready"
+                                    if (prefs.getBoolean("speak_replies", false)) onSpeak(answer)
+                                }
+                            }
+                        },
+                        onMic = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                    )
+                    "Memory" -> MemoryScreen(messages.size, onClear = {
+                        messages = listOf(ChatMessage("assistant", "Memory cleared. What would you like to do next?"))
+                        prefs.edit().putString("chat", ChatStore.encode(messages)).apply()
+                    })
+                    "Tools" -> ToolsScreen()
+                    else -> ProfileScreen(
+                        speakReplies = prefs.getBoolean("speak_replies", false),
+                        onSpeakReplies = { prefs.edit().putBoolean("speak_replies", it).apply() }
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                NavigationBar(containerColor = Color(0xFF081A2A), contentColor = Cyan) {
+                    listOf("Home", "Chat", "Memory", "Tools", "Profile").forEach { item ->
+                        NavigationBarItem(
+                            selected = tab == item,
+                            onClick = { tab = item },
+                            icon = {
+                                Icon(
+                                    when (item) {
+                                        "Home" -> Icons.Default.Home
+                                        "Chat" -> Icons.Default.Chat
+                                        "Memory" -> Icons.Default.Psychology
+                                        "Tools" -> Icons.Default.GridView
+                                        else -> Icons.Default.Person
+                                    }, contentDescription = item
+                                )
+                            },
+                            label = { Text(item) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Cyan, selectedTextColor = Cyan,
+                                indicatorColor = Color(0xFF15364B), unselectedTextColor = Muted
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Header(status: String) {
+    Row(
+        Modifier.fillMaxWidth().background(Navy).padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("RAJASEKAR AI", color = Cyan, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Your personal JARVIS companion", color = Muted, fontSize = 12.sp)
+        }
+        Surface(color = Color(0xFF10364A), shape = CircleShape) {
+            Text("● $status", color = Cyan, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp), fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun HomeScreen(onOpen: (String) -> Unit, onMode: (String) -> Unit, onVoice: () -> Unit) {
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth().weight(1f),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Box(
+                Modifier.fillMaxWidth().background(
+                    Brush.verticalGradient(listOf(Color(0xFF103C58), Color(0xFF091827))),
+                    RoundedCornerShape(24.dp)
+                ).border(1.dp, Cyan.copy(alpha = .45f), RoundedCornerShape(24.dp)).padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("◉", color = Cyan, fontSize = 76.sp)
+                    Text("GOOD TO SEE YOU", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("How can I help today?", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = onVoice, colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = Navy)) {
+                        Icon(Icons.Default.Mic, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Talk to JARVIS")
+                    }
+                }
+            }
+        }
+        item { SectionTitle("AI MODES") }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                listOf(
+                    listOf("Bestie" to "Personal companion", "Research" to "Search and understand"),
+                    listOf("Planner" to "Tasks and goals", "Writer" to "Messages and emails")
+                ).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        row.forEach { (name, desc) ->
+                            ModeCard(name, desc, Modifier.weight(1f)) { onMode(name) }
+                        }
+                    }
+                }
+            }
+        }
+        item { SectionTitle("MY ASSISTANT HUB") }
+        item {
+            val tools = listOf(
+                "Reminders" to Icons.Default.Notifications,
+                "Planner" to Icons.Default.CalendarMonth,
+                "Notes" to Icons.Default.StickyNote2,
+                "Finance" to Icons.Default.AccountBalanceWallet,
+                "Travel" to Icons.Default.Flight,
+                "Goals" to Icons.Default.TrackChanges,
+                "Health" to Icons.Default.FavoriteBorder,
+                "Files" to Icons.Default.Folder
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                tools.chunked(4).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { (name, icon) ->
+                            Card(
+                                onClick = { onOpen("Tools") },
+                                modifier = Modifier.weight(1f),
+                                colors = CardDefaults.cardColors(containerColor = Panel),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Column(Modifier.fillMaxWidth().padding(vertical = 13.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(icon, null, tint = Cyan)
+                                    Spacer(Modifier.height(5.dp))
+                                    Text(name, fontSize = 10.sp, color = Color.White)
+                                }
+                            }
+                        }
+                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.padding(15.dp)) {
+                    Text("PERSONAL MEMORY", color = Cyan, fontWeight = FontWeight.Bold)
+                    Text("Your chat history is stored on this device.", color = Muted, fontSize = 12.sp)
+                    TextButton(onClick = { onOpen("Memory") }) { Text("Open memory") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeCard(name: String, desc: String, modifier: Modifier, onClick: () -> Unit) {
+    Card(
+        onClick = onClick, modifier = modifier,
+        colors = CardDefaults.cardColors(containerColor = Panel),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text(name.uppercase(), color = Cyan, fontWeight = FontWeight.Bold)
+            Text(desc, color = Muted, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun ChatScreen(
+    mode: String, onMode: (String) -> Unit, messages: List<ChatMessage>,
+    input: String, onInput: (String) -> Unit, busy: Boolean,
+    onSend: () -> Unit, onMic: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)) {
+        ScrollableTabRow(selectedTabIndex = listOf("Bestie", "Research", "Planner", "Writer").indexOf(mode).coerceAtLeast(0),
+            containerColor = Navy, contentColor = Cyan, edgePadding = 0.dp) {
+            listOf("Bestie", "Research", "Planner", "Writer").forEach { name ->
+                Tab(selected = mode == name, onClick = { onMode(name) }, text = { Text(name) })
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(messages) { msg ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = if (msg.role == "user") Arrangement.End else Arrangement.Start) {
+                    Surface(
+                        color = if (msg.role == "user") Color(0xFF124B65) else Panel,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.widthIn(max = 310.dp)
+                    ) { Text(msg.content, color = Color.White, modifier = Modifier.padding(13.dp)) }
+                }
+            }
+            if (busy) item { Text("JARVIS is thinking…", color = Cyan, modifier = Modifier.padding(8.dp)) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            OutlinedTextField(
+                value = input, onValueChange = onInput, modifier = Modifier.weight(1f),
+                placeholder = { Text("Message JARVIS…", color = Muted) },
+                shape = RoundedCornerShape(16.dp), maxLines = 4,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Cyan, unfocusedBorderColor = Muted,
+                    focusedTextColor = Color.White, unfocusedTextColor = Color.White
+                )
+            )
+            IconButton(onClick = onMic) { Icon(Icons.Default.Mic, "Voice input", tint = Cyan) }
+            IconButton(onClick = onSend, enabled = input.isNotBlank() && !busy) {
+                Icon(Icons.Default.Send, "Send", tint = Cyan)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun MemoryScreen(count: Int, onClear: () -> Unit) {
+    Column(Modifier.fillMaxWidth().weight(1f).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("PERSONAL MEMORY", color = Cyan, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        Text("Conversation history is saved locally on this phone.", color = Muted)
+        InfoCard("Saved chat messages", count.toString())
+        InfoCard("Storage", "On this device")
+        InfoCard("Cloud memory sync", "Off")
+        OutlinedButton(onClick = onClear) { Text("Clear local chat history") }
+        Text("Note: This starter version stores chat history locally. Editable long-term personal facts and encrypted backup are planned for later phases.", color = Muted, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun ToolsScreen() {
+    val names = listOf(
+        "Reminders" to "Create and manage personal reminders",
+        "Planner" to "Organize tasks, appointments and goals",
+        "Notes" to "Capture ideas and personal notes",
+        "Finance" to "Track income, expenses and budgets",
+        "Travel" to "Plan trips and save itineraries",
+        "Shopping" to "Build personal shopping lists",
+        "Health & Fitness" to "Keep personal wellness notes",
+        "Files & Knowledge" to "Organize documents and saved information"
+    )
+    LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Text("PERSONAL ASSISTANT HUB", color = Cyan, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+        items(names) { (name, desc) ->
+            Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+                Column(Modifier.fillMaxWidth().padding(15.dp)) {
+                    Text(name, color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(desc, color = Muted, fontSize = 12.sp)
+                    Text("Module planned for next development phase", color = Cyan, fontSize = 10.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileScreen(speakReplies: Boolean, onSpeakReplies: (Boolean) -> Unit) {
+    Column(Modifier.fillMaxWidth().weight(1f).padding(18.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
+        Text("MY PROFILE", color = Cyan, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        InfoCard("Assistant", "RAJASEKAR AI")
+        InfoCard("Language", "Tamil • Tanglish • English (voice input currently English India)")
+        InfoCard("Personal data", "Stored locally in app preferences")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Speak replies", color = Color.White)
+                Text("Read assistant replies aloud", color = Muted, fontSize = 12.sp)
+            }
+            Switch(checked = speakReplies, onCheckedChange = onSpeakReplies)
+        }
+        Text("Privacy: Chat history stays on this device. Messages are sent to your configured Worker when you use online AI.", color = Muted, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun InfoCard(title: String, value: String) {
+    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Text(title, color = Muted, fontSize = 11.sp)
+            Text(value, color = Color.White, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(text, color = Cyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+}
