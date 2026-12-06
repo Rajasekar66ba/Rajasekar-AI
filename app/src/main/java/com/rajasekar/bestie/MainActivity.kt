@@ -43,10 +43,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) tts?.language = Locale("en", "IN")
-        }
+        tts = TextToSpeech(this) { _ -> }
         setContent { RajasekarApp(onSpeak = { text ->
+            val replyLocale = if (text.any { it in '\u0B80'..'\u0BFF' }) {
+                Locale("ta", "IN")
+            } else {
+                Locale("en", "IN")
+            }
+            val languageStatus = tts?.isLanguageAvailable(replyLocale) ?: TextToSpeech.LANG_NOT_SUPPORTED
+            tts?.language = if (languageStatus >= TextToSpeech.LANG_AVAILABLE) replyLocale else Locale("en", "IN")
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "rajasekar-ai")
         }) }
     }
@@ -68,6 +73,7 @@ private fun RajasekarApp(onSpeak: (String) -> Unit) {
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Ready") }
+    var voiceLanguage by remember { mutableStateOf(prefs.getString("voice_language", "ta-IN") ?: "ta-IN") }
     var messages by remember {
         mutableStateOf(
             prefs.getString("chat", null)?.let { ChatStore.decode(it) }
@@ -87,7 +93,7 @@ private fun RajasekarApp(onSpeak: (String) -> Unit) {
         if (granted) {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
                 putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to JARVIS")
             }
             runCatching { speechLauncher.launch(intent) }.onFailure { status = "Speech recognition unavailable" }
@@ -110,7 +116,7 @@ private fun RajasekarApp(onSpeak: (String) -> Unit) {
                             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
                                     putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to JARVIS")
                                 }
                                 runCatching { speechLauncher.launch(intent) }.onFailure { status = "Speech recognition unavailable" }
@@ -150,7 +156,12 @@ private fun RajasekarApp(onSpeak: (String) -> Unit) {
                     "Tools" -> ToolsScreen()
                     else -> ProfileScreen(
                         speakReplies = prefs.getBoolean("speak_replies", false),
-                        onSpeakReplies = { prefs.edit().putBoolean("speak_replies", it).apply() }
+                        onSpeakReplies = { prefs.edit().putBoolean("speak_replies", it).apply() },
+                        voiceLanguage = voiceLanguage,
+                        onVoiceLanguage = {
+                            voiceLanguage = it
+                            prefs.edit().putString("voice_language", it).apply()
+                        }
                     )
                     }
                 }
@@ -390,12 +401,31 @@ private fun ToolsScreen() {
 }
 
 @Composable
-private fun ProfileScreen(speakReplies: Boolean, onSpeakReplies: (Boolean) -> Unit) {
+private fun ProfileScreen(
+    speakReplies: Boolean,
+    onSpeakReplies: (Boolean) -> Unit,
+    voiceLanguage: String,
+    onVoiceLanguage: (String) -> Unit
+) {
     Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         Text("MY PROFILE", color = Cyan, fontSize = 21.sp, fontWeight = FontWeight.Bold)
         InfoCard("Assistant", "RAJASEKAR AI")
-        InfoCard("Language", "Tamil • Tanglish • English (voice input currently English India)")
+        InfoCard("AI reply language", "Automatically matches your message: Tamil, Tanglish or English")
         InfoCard("Personal data", "Stored locally in app preferences")
+        Text("Voice input language", color = Color.White, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilterChip(
+                selected = voiceLanguage == "ta-IN",
+                onClick = { onVoiceLanguage("ta-IN") },
+                label = { Text("Tamil") }
+            )
+            FilterChip(
+                selected = voiceLanguage == "en-IN",
+                onClick = { onVoiceLanguage("en-IN") },
+                label = { Text("English") }
+            )
+        }
+        Text("For Tanglish, type using English letters. Voice recognition may convert spoken Tamil into Tamil script.", color = Muted, fontSize = 12.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Speak replies", color = Color.White)
