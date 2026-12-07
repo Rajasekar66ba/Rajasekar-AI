@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,18 +40,20 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private val Navy = Color(0xFF061321)
-private val Panel = Color(0xFF0B2032)
-private val Cyan = Color(0xFF36D9FF)
-private val Muted = Color(0xFF9BB6C8)
+internal val Navy = Color(0xFF061321)
+internal val Panel = Color(0xFF0B2032)
+internal val Cyan = Color(0xFF36D9FF)
+internal val Muted = Color(0xFF9BB6C8)
 
 class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
+    private val launchTab = mutableStateOf("Home")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        launchTab.value = intent?.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner") } ?: "Home"
         tts = TextToSpeech(this) { _ -> }
-        setContent { RajasekarApp(onSpeak = { text ->
+        setContent { RajasekarApp(initialTab = launchTab.value, onSpeak = { text ->
             val replyLocale = if (text.any { it in '\u0B80'..'\u0BFF' }) {
                 Locale("ta", "IN")
             } else {
@@ -62,6 +65,12 @@ class MainActivity : ComponentActivity() {
         }) }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        launchTab.value = intent.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner") } ?: "Home"
+    }
+
     override fun onDestroy() {
         tts?.stop()
         tts?.shutdown()
@@ -70,11 +79,12 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun RajasekarApp(onSpeak: (String) -> Unit) {
+private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("rajasekar_ai", 0) }
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf("Home") }
+    var tab by remember { mutableStateOf(initialTab) }
+    LaunchedEffect(initialTab) { tab = initialTab }
     var mode by remember { mutableStateOf("Bestie") }
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -85,6 +95,10 @@ private fun RajasekarApp(onSpeak: (String) -> Unit) {
             prefs.getString("chat", null)?.let { ChatStore.decode(it) }
                 ?: listOf(ChatMessage("assistant", "வணக்கம்! என்ன உதவி வேண்டும்?"))
         )
+    }
+
+    BackHandler(enabled = tab == "Reminders" || tab == "Planner") {
+        tab = "Tools"
     }
 
     val speechLauncher = rememberLauncherForActivityResult(
@@ -164,7 +178,9 @@ private fun RajasekarApp(onSpeak: (String) -> Unit) {
                         messages = listOf(ChatMessage("assistant", "உரையாடல் வரலாறு அழிக்கப்பட்டது. இப்போது என்ன உதவி வேண்டும்?"))
                         prefs.edit().putString("chat", ChatStore.encode(messages)).apply()
                     })
-                    "Tools" -> ToolsScreen()
+                    "Tools" -> ToolsScreen(onOpen = { tab = it })
+                    "Reminders" -> RemindersScreen(onBack = { tab = "Tools" })
+                    "Planner" -> PlannerScreen(onBack = { tab = "Tools" })
                     else -> ProfileScreen(
                         speakReplies = prefs.getBoolean("speak_replies", false),
                         onSpeakReplies = { prefs.edit().putBoolean("speak_replies", it).apply() },
@@ -179,7 +195,7 @@ private fun RajasekarApp(onSpeak: (String) -> Unit) {
                 NavigationBar(containerColor = Color(0xFF081A2A), contentColor = Cyan) {
                     listOf("Home", "Chat", "Memory", "Tools", "Profile").forEach { item ->
                         NavigationBarItem(
-                            selected = tab == item,
+                            selected = tab == item || (item == "Tools" && tab in listOf("Reminders", "Planner")),
                             onClick = { tab = item },
                             icon = {
                                 Icon(
@@ -281,7 +297,7 @@ private fun HomeScreen(onOpen: (String) -> Unit, onMode: (String) -> Unit, onVoi
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { (name, icon) ->
                             Card(
-                                onClick = { onOpen("Tools") },
+                                onClick = { onOpen(if (name == "Reminders" || name == "Planner") name else "Tools") },
                                 modifier = Modifier.weight(1f),
                                 colors = CardDefaults.cardColors(containerColor = Panel),
                                 shape = RoundedCornerShape(14.dp)
@@ -423,25 +439,42 @@ private fun MemoryScreen(count: Int, onClear: () -> Unit) {
 }
 
 @Composable
-private fun ToolsScreen() {
+private fun ToolsScreen(onOpen: (String) -> Unit) {
     val names = listOf(
-        "Reminders" to "Create and manage personal reminders",
-        "Planner" to "Organize tasks, appointments and goals",
-        "Notes" to "Capture ideas and personal notes",
-        "Finance" to "Track income, expenses and budgets",
-        "Travel" to "Plan trips and save itineraries",
-        "Shopping" to "Build personal shopping lists",
-        "Health & Fitness" to "Keep personal wellness notes",
-        "Files & Knowledge" to "Organize documents and saved information"
+        Triple("Reminders", "Create and manage personal reminders", true),
+        Triple("Planner", "Organize tasks, appointments and goals", true),
+        Triple("Notes", "Capture ideas and personal notes", false),
+        Triple("Finance", "Track income, expenses and budgets", false),
+        Triple("Travel", "Plan trips and save itineraries", false),
+        Triple("Shopping", "Build personal shopping lists", false),
+        Triple("Health & Fitness", "Keep personal wellness notes", false),
+        Triple("Files & Knowledge", "Organize documents and saved information", false)
     )
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("PERSONAL ASSISTANT HUB", color = Cyan, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
-        items(names) { (name, desc) ->
-            Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+        item { Text("உங்கள் தனிப்பட்ட கருவிகள்", color = Muted, fontSize = 12.sp) }
+        items(names) { (name, desc, ready) ->
+            Card(
+                onClick = { if (ready) onOpen(name) },
+                enabled = ready,
+                colors = CardDefaults.cardColors(
+                    containerColor = Panel,
+                    disabledContainerColor = Panel
+                ),
+                shape = RoundedCornerShape(14.dp)
+            ) {
                 Column(Modifier.fillMaxWidth().padding(15.dp)) {
-                    Text(name, color = Color.White, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        if (ready) Text("OPEN", color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
                     Text(desc, color = Muted, fontSize = 12.sp)
-                    Text("Module planned for next development phase", color = Cyan, fontSize = 10.sp)
+                    Text(
+                        if (ready) "Ready to use · Local storage"
+                        else "Planned for a later development phase",
+                        color = if (ready) Cyan else Muted,
+                        fontSize = 10.sp
+                    )
                 }
             }
         }
