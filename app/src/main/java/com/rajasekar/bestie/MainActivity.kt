@@ -7,8 +7,6 @@ import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -22,9 +20,6 @@ import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.SpanStyle
@@ -54,29 +48,12 @@ internal val Muted = Color(0xFF9BB6C8)
 class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
     private val launchTab = mutableStateOf("Home")
-    private val launchNonce = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Android 15+ forces edge-to-edge; use dark bars so status/nav icons stay visible.
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(0xFF061321.toInt()),
-            navigationBarStyle = SystemBarStyle.dark(0xFF081A2A.toInt())
-        )
         launchTab.value = intent?.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner") } ?: "Home"
         tts = TextToSpeech(this) { _ -> }
-
-        // Re-arm saved reminders every time the app opens (safe: same id replaces the old alarm).
-        val appContext = applicationContext
-        Thread {
-            runCatching {
-                PersonalModulesStore.loadReminders(appContext)
-                    .filter { it.enabled && it.triggerAtMillis > System.currentTimeMillis() }
-                    .forEach { ReminderScheduler.schedule(appContext, it) }
-            }
-        }.start()
-
-        setContent { RajasekarApp(initialTab = launchTab.value, launchNonce = launchNonce.intValue, onSpeak = { text ->
+        setContent { RajasekarApp(initialTab = launchTab.value, onSpeak = { text ->
             val replyLocale = if (text.any { it in '\u0B80'..'\u0BFF' }) {
                 Locale("ta", "IN")
             } else {
@@ -92,7 +69,6 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         launchTab.value = intent.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner") } ?: "Home"
-        launchNonce.intValue += 1 // forces navigation even when the tab name is unchanged
     }
 
     override fun onDestroy() {
@@ -103,13 +79,12 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun RajasekarApp(initialTab: String, launchNonce: Int, onSpeak: (String) -> Unit) {
+private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("rajasekar_ai", 0) }
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(initialTab) }
-    LaunchedEffect(initialTab, launchNonce) { tab = initialTab }
-    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    LaunchedEffect(initialTab) { tab = initialTab }
     var mode by remember { mutableStateOf("Bestie") }
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -150,7 +125,7 @@ private fun RajasekarApp(initialTab: String, launchNonce: Int, onSpeak: (String)
         onBackground = Color.White, onSurface = Color.White
     )) {
         Surface(modifier = Modifier.fillMaxSize(), color = Navy) {
-            Column(Modifier.fillMaxSize().imePadding()) {
+            Column(Modifier.fillMaxSize()) {
                 Header(status)
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (tab) {
@@ -217,7 +192,7 @@ private fun RajasekarApp(initialTab: String, launchNonce: Int, onSpeak: (String)
                     )
                     }
                 }
-                if (!imeVisible) NavigationBar(containerColor = Color(0xFF081A2A), contentColor = Cyan) {
+                NavigationBar(containerColor = Color(0xFF081A2A), contentColor = Cyan) {
                     listOf("Home", "Chat", "Memory", "Tools", "Profile").forEach { item ->
                         NavigationBarItem(
                             selected = tab == item || (item == "Tools" && tab in listOf("Reminders", "Planner")),
@@ -226,7 +201,7 @@ private fun RajasekarApp(initialTab: String, launchNonce: Int, onSpeak: (String)
                                 Icon(
                                     when (item) {
                                         "Home" -> Icons.Default.Home
-                                        "Chat" -> Icons.AutoMirrored.Filled.Chat
+                                        "Chat" -> Icons.Default.Chat
                                         "Memory" -> Icons.Default.Psychology
                                         "Tools" -> Icons.Default.GridView
                                         else -> Icons.Default.Person
@@ -249,7 +224,7 @@ private fun RajasekarApp(initialTab: String, launchNonce: Int, onSpeak: (String)
 @Composable
 private fun Header(status: String) {
     Row(
-        Modifier.fillMaxWidth().background(Navy).statusBarsPadding().padding(horizontal = 18.dp, vertical = 14.dp),
+        Modifier.fillMaxWidth().background(Navy).padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
@@ -310,7 +285,7 @@ private fun HomeScreen(onOpen: (String) -> Unit, onMode: (String) -> Unit, onVoi
             val tools = listOf(
                 "Reminders" to Icons.Default.Notifications,
                 "Planner" to Icons.Default.CalendarMonth,
-                "Notes" to Icons.AutoMirrored.Filled.StickyNote2,
+                "Notes" to Icons.Default.StickyNote2,
                 "Finance" to Icons.Default.AccountBalanceWallet,
                 "Travel" to Icons.Default.Flight,
                 "Goals" to Icons.Default.TrackChanges,
@@ -406,7 +381,7 @@ private fun ChatScreen(
             )
             IconButton(onClick = onMic) { Icon(Icons.Default.Mic, "Voice input", tint = Cyan) }
             IconButton(onClick = onSend, enabled = input.isNotBlank() && !busy) {
-                Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = Cyan)
+                Icon(Icons.Default.Send, "Send", tint = Cyan)
             }
         }
         Spacer(Modifier.height(8.dp))
