@@ -258,15 +258,12 @@ object Api {
             return "ஆதாரங்கள்:\n" + lines.joinToString("\n\n")
         }
 
-        val searchUrl = json.optString("searchUrl").trim()
-        return if (
-            searchUrl.startsWith("https://") ||
-            searchUrl.startsWith("http://")
-        ) {
-            "மேலும் தேட: $searchUrl"
-        } else {
-            ""
-        }
+        // Do not append raw search URLs to chat bubbles.
+        // Android TextView may show the percent-encoded query (for example %E0%AE...),
+        // which looks broken to the user. Show source links only when actual
+        // search results are available. A proper clickable search button should
+        // be implemented separately in the chat UI.
+        return ""
     }
 }
 
