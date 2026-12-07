@@ -108,12 +108,12 @@ object Api {
 
             val output = StringBuilder(cleanModelText(reply))
 
-            val sources = responseJson.optJSONArray("sources")
+            val sources = responseJson?.optJSONArray("sources")
             val sourceText = formatSources(sources)
             if (sourceText.isNotBlank()) {
                 output.append("\n\n").append(sourceText)
             } else {
-                val links = responseJson.optJSONArray("searchLinks")
+                val links = responseJson?.optJSONArray("searchLinks")
                 val linkText = formatSearchLinks(links)
                 if (linkText.isNotBlank()) {
                     output.append("\n\n").append(linkText)
