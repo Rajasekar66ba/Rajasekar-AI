@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,7 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Delete
@@ -287,36 +286,38 @@ class ReminderReceiver : AndroidBroadcastReceiver() {
         val stored = PersonalModulesStore.loadReminders(context).firstOrNull { it.id == id } ?: return
         if (!stored.enabled) return
 
-        // 1) Always show the notification first.
-        ReminderScheduler.postNotification(context, stored.id, stored.title, stored.note)
-
-        // 2) Then update storage / schedule the next occurrence.
-        val updated = if (stored.repeatDaily) {
-            ReminderScheduler.advanceDaily(stored).also { ReminderScheduler.schedule(context, it) }
-        } else {
-            // Keep the completed reminder in the list as history, but disable it.
-            stored.copy(enabled = false)
+        if (stored.repeatDaily) {
+            val next = ReminderScheduler.advanceDaily(stored)
+            val all = PersonalModulesStore.loadReminders(context).map { if (it.id == id) next else it }
+            PersonalModulesStore.saveReminders(context, all)
+            ReminderScheduler.schedule(context, next)
         }
-        val all = PersonalModulesStore.loadReminders(context).map { if (it.id == id) updated else it }
-        PersonalModulesStore.saveReminders(context, all)
+
+        ReminderScheduler.postNotification(
+            context,
+            stored.id,
+            stored.title,
+            stored.note
+        )
+
+        if (!stored.repeatDaily) {
+            // Keep the completed reminder in the list as history, but disable it.
+            val all = PersonalModulesStore.loadReminders(context).map {
+                if (it.id == id) it.copy(enabled = false) else it
+            }
+            PersonalModulesStore.saveReminders(context, all)
+        }
     }
 }
 
 class ReminderBootReceiver : AndroidBroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action
-        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-        val now = System.currentTimeMillis()
-        val updated = PersonalModulesStore.loadReminders(context).map { reminder ->
-            when {
-                !reminder.enabled || reminder.triggerAtMillis > now -> reminder
-                reminder.repeatDaily -> ReminderScheduler.advanceDaily(reminder)
-                else -> {
-                    // One-time reminder that was missed while the phone was off.
-                    ReminderScheduler.postNotification(context, reminder.id, reminder.title, reminder.note)
-                    reminder.copy(enabled = false)
-                }
-            }
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        val reminders = PersonalModulesStore.loadReminders(context)
+        val updated = reminders.map { reminder ->
+            if (reminder.enabled && reminder.repeatDaily && reminder.triggerAtMillis <= System.currentTimeMillis()) {
+                ReminderScheduler.advanceDaily(reminder)
+            } else reminder
         }
         PersonalModulesStore.saveReminders(context, updated)
         updated.filter { it.enabled }.forEach { ReminderScheduler.schedule(context, it) }
@@ -365,7 +366,7 @@ private fun ModuleHeader(title: String, subtitle: String, onBack: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Cyan)
+            Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Cyan)
         }
         Column(Modifier.weight(1f)) {
             Text(title, color = Cyan, fontSize = 21.sp, fontWeight = FontWeight.Bold)
@@ -407,7 +408,7 @@ fun RemindersScreen(onBack: () -> Unit) {
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -519,23 +520,15 @@ fun RemindersScreen(onBack: () -> Unit) {
                         Switch(
                             checked = reminder.enabled,
                             onCheckedChange = { enabled ->
-                                if (!enabled) {
-                                    ReminderScheduler.cancel(context, reminder.id)
-                                    persist(reminders.map { if (it.id == reminder.id) reminder.copy(enabled = false) else it })
-                                } else {
-                                    val now = System.currentTimeMillis()
-                                    val future = when {
-                                        reminder.triggerAtMillis > now -> reminder.copy(enabled = true)
-                                        reminder.repeatDaily -> ReminderScheduler.advanceDaily(reminder.copy(enabled = true))
-                                        else -> null
-                                    }
-                                    if (future == null) {
-                                        notice = "இந்த நேரம் கடந்துவிட்டது. புதிய நினைவூட்டலைச் சேர்க்கவும்."
-                                    } else {
-                                        persist(reminders.map { if (it.id == reminder.id) future else it })
-                                        ReminderScheduler.schedule(context, future)
-                                    }
-                                }
+                                val updated = reminder.copy(enabled = enabled)
+                                persist(reminders.map { if (it.id == reminder.id) updated else it })
+                                if (enabled) {
+                                    val future = if (updated.triggerAtMillis > System.currentTimeMillis()) updated
+                                    else if (updated.repeatDaily) ReminderScheduler.advanceDaily(updated)
+                                    else updated.copy(enabled = false)
+                                    persist(reminders.map { if (it.id == reminder.id) future else it })
+                                    ReminderScheduler.schedule(context, future)
+                                } else ReminderScheduler.cancel(context, reminder.id)
                             }
                         )
                         IconButton(onClick = {
@@ -585,7 +578,7 @@ fun PlannerScreen(onBack: () -> Unit) {
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
