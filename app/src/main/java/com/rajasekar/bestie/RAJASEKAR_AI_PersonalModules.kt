@@ -175,7 +175,7 @@ object PersonalModulesStore {
 // -----------------------------------------------------------------------------
 
 object ReminderScheduler {
-    const val CHANNEL_ID = "rajasekar_personal_reminders_v2"
+    const val CHANNEL_ID = "rajasekar_personal_reminders_alarm_v3"
     private const val ACTION_PREFIX = "com.rajasekar.bestie.REMINDER."
     private const val EXTRA_ID = "reminder_id"
     private const val EXTRA_TITLE = "reminder_title"
@@ -323,24 +323,35 @@ object ReminderScheduler {
         return reminder.copy(triggerAtMillis = next.timeInMillis)
     }
 
+    private val reminderVibrationPattern = longArrayOf(0L, 500L, 250L, 500L)
+
+    private fun reminderAlarmSound(): Uri =
+        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+    private fun reminderAudioAttributes(): AudioAttributes =
+        AudioAttributes.Builder()
+            // Use the phone's ALARM volume stream, not the general notification volume.
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Personal reminders",
+                "Reminder alarm tone",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Time-sensitive personal reminders from RAJASEKAR AI"
+                description = "Audible alarm-tone reminders from RAJASEKAR AI"
                 enableVibration(true)
-                setSound(
-                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
+                vibrationPattern = reminderVibrationPattern
+                setSound(reminderAlarmSound(), reminderAudioAttributes())
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
+            // v3 is a NEW channel. Existing Android channels keep their old sound
+            // configuration, even when createNotificationChannel() is called again.
             manager.createNotificationChannel(channel)
         }
     }
@@ -365,17 +376,28 @@ object ReminderScheduler {
             @Suppress("DEPRECATION")
             Notification.Builder(context)
         }
-        val notification = builder
+        val notificationBuilder = builder
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(Notification.BigTextStyle().bigText(message))
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
-            .setCategory(Notification.CATEGORY_REMINDER)
-            .setDefaults(Notification.DEFAULT_ALL)
+            .setCategory(Notification.CATEGORY_ALARM)
             .setPriority(Notification.PRIORITY_HIGH)
-            .build()
+
+        // On Android 8+ sound/vibration are controlled by the notification channel.
+        // The channel above uses TYPE_ALARM + USAGE_ALARM. For older Android versions,
+        // configure the notification itself.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            @Suppress("DEPRECATION")
+            notificationBuilder
+                .setSound(reminderAlarmSound(), reminderAudioAttributes())
+                .setVibrate(reminderVibrationPattern)
+                .setDefaults(Notification.DEFAULT_LIGHTS)
+        }
+
+        val notification = notificationBuilder.build()
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(id.hashCode(), notification)
