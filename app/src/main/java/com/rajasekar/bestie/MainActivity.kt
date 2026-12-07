@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,7 +27,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -77,7 +83,7 @@ private fun RajasekarApp(onSpeak: (String) -> Unit) {
     var messages by remember {
         mutableStateOf(
             prefs.getString("chat", null)?.let { ChatStore.decode(it) }
-                ?: listOf(ChatMessage("assistant", "Hello! I'm RAJASEKAR AI. How can I help you today?"))
+                ?: listOf(ChatMessage("assistant", "வணக்கம்! என்ன உதவி வேண்டும்?"))
         )
     }
 
@@ -138,19 +144,24 @@ private fun RajasekarApp(onSpeak: (String) -> Unit) {
                                 status = "Thinking"
                                 scope.launch {
                                     val answer = Api.ask(context, updated, mode)
-                                    val finalMessages = messages + ChatMessage("assistant", answer)
+                                    val finalMessages = updated + ChatMessage("assistant", answer)
                                     messages = finalMessages
                                     prefs.edit().putString("chat", ChatStore.encode(finalMessages)).apply()
                                     busy = false
                                     status = "Ready"
-                                    if (prefs.getBoolean("speak_replies", false)) onSpeak(answer)
+                                    if (prefs.getBoolean("speak_replies", false)) {
+                                        val spokenAnswer = answer
+                                            .substringBefore("\n\nதேடலில் கிடைத்த இணைப்புகள்:")
+                                            .substringBefore("\n\nமேலும் தேட:")
+                                        onSpeak(spokenAnswer)
+                                    }
                                 }
                             }
                         },
                         onMic = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
                     )
                     "Memory" -> MemoryScreen(messages.size, onClear = {
-                        messages = listOf(ChatMessage("assistant", "Memory cleared. What would you like to do next?"))
+                        messages = listOf(ChatMessage("assistant", "உரையாடல் வரலாறு அழிக்கப்பட்டது. இப்போது என்ன உதவி வேண்டும்?"))
                         prefs.edit().putString("chat", ChatStore.encode(messages)).apply()
                     })
                     "Tools" -> ToolsScreen()
@@ -337,7 +348,7 @@ private fun ChatScreen(
                         color = if (msg.role == "user") Color(0xFF124B65) else Panel,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.widthIn(max = 310.dp)
-                    ) { Text(msg.content, color = Color.White, modifier = Modifier.padding(13.dp)) }
+                    ) { ChatBubbleText(msg.content) }
                 }
             }
             if (busy) item { Text("JARVIS is thinking…", color = Cyan, modifier = Modifier.padding(8.dp)) }
@@ -359,6 +370,43 @@ private fun ChatScreen(
         }
         Spacer(Modifier.height(8.dp))
     }
+}
+
+@Composable
+private fun ChatBubbleText(text: String) {
+    val uriHandler = LocalUriHandler.current
+    val annotated = remember(text) {
+        buildAnnotatedString {
+            append(text)
+            val urlRegex = Regex("""https?://[^\s<>()]+""")
+            urlRegex.findAll(text).forEach { match ->
+                val cleanUrl = match.value.trimEnd('.', ',', ';', ':', ')', ']')
+                if (cleanUrl.isNotBlank()) {
+                    val start = match.range.first
+                    val end = start + cleanUrl.length
+                    addStringAnnotation("URL", cleanUrl, start, end)
+                    addStyle(
+                        SpanStyle(color = Cyan, textDecoration = TextDecoration.Underline),
+                        start,
+                        end
+                    )
+                }
+            }
+        }
+    }
+
+    ClickableText(
+        text = annotated,
+        modifier = Modifier.padding(13.dp),
+        style = TextStyle(color = Color.White, fontSize = 15.sp),
+        onClick = { offset ->
+            annotated.getStringAnnotations("URL", offset, offset)
+                .firstOrNull()
+                ?.let { annotation ->
+                    runCatching { uriHandler.openUri(annotation.item) }
+                }
+        }
+    )
 }
 
 @Composable
@@ -410,7 +458,7 @@ private fun ProfileScreen(
     Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         Text("MY PROFILE", color = Cyan, fontSize = 21.sp, fontWeight = FontWeight.Bold)
         InfoCard("Assistant", "RAJASEKAR AI")
-        InfoCard("AI reply language", "Automatically matches your message: Tamil, Tanglish or English")
+        InfoCard("AI reply language", "Tamil or Tanglish → Tamil script; English → English")
         InfoCard("Personal data", "Stored locally in app preferences")
         Text("Voice input language", color = Color.White, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
