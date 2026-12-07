@@ -65,6 +65,12 @@ class MainActivity : ComponentActivity() {
         }) }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Re-arm local reminders when the app returns to foreground or exact-alarm access changes.
+        ReminderScheduler.rescheduleAll(this)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
