@@ -50,6 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -230,11 +231,21 @@ object ReminderScheduler {
 
         return try {
             if (canScheduleExact(context)) {
-                manager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    reminder.triggerAtMillis,
-                    pendingIntent
+                val openReminders = Intent(context, MainActivity::class.java)
+                    .putExtra("open_tab", "Reminders")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                val showIntent = PendingIntent.getActivity(
+                    context,
+                    0,
+                    openReminders,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
+                val alarmClockInfo = AlarmManager.AlarmClockInfo(
+                    reminder.triggerAtMillis,
+                    showIntent
+                )
+                // AlarmClockInfo is a user-visible exact alarm and can wake the device.
+                manager.setAlarmClock(alarmClockInfo, pendingIntent)
                 ScheduleResult.EXACT
             } else {
                 // Android 12+ may defer this by up to an hour (or longer under power restrictions).
@@ -357,9 +368,15 @@ object ReminderScheduler {
     }
 
     internal fun postNotification(context: Context, id: String, title: String, note: String): Boolean {
+        // The alarm receiver runs even if the Activity/process is not currently open.
+        // Start a dedicated media-playback foreground service so the selected audio
+        // can ring until the user presses Stop in the ongoing notification.
+        if (ReminderAlarmService.start(context, id, title, note)) return true
+
+        // Fallback: if the OS refuses the foreground-service start, still show an
+        // audible high-priority notification instead of silently losing the reminder.
         createNotificationChannel(context)
         if (!notificationsEnabled(context)) return false
-
         val openApp = Intent(context, MainActivity::class.java)
             .putExtra("open_tab", "Reminders")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -370,13 +387,7 @@ object ReminderScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val message = note.ifBlank { "உங்கள் நினைவூட்டல் நேரம் வந்துவிட்டது." }
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(context, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(context)
-        }
-        val notificationBuilder = builder
+        val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
             .setContentText(message)
@@ -385,20 +396,7 @@ object ReminderScheduler {
             .setContentIntent(contentIntent)
             .setCategory(Notification.CATEGORY_ALARM)
             .setPriority(Notification.PRIORITY_HIGH)
-
-        // On Android 8+ sound/vibration are controlled by the notification channel.
-        // The channel above uses TYPE_ALARM + USAGE_ALARM. For older Android versions,
-        // configure the notification itself.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            @Suppress("DEPRECATION")
-            notificationBuilder
-                .setSound(reminderAlarmSound(), reminderAudioAttributes())
-                .setVibrate(reminderVibrationPattern)
-                .setDefaults(Notification.DEFAULT_LIGHTS)
-        }
-
-        val notification = notificationBuilder.build()
-
+            .build()
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(id.hashCode(), notification)
         return true
@@ -519,6 +517,13 @@ fun RemindersScreen(onBack: () -> Unit) {
     var notice by remember { mutableStateOf("") }
     var exactAlarmAllowed by remember { mutableStateOf(ReminderScheduler.canScheduleExact(context)) }
     var notificationsAllowed by remember { mutableStateOf(ReminderScheduler.notificationsEnabled(context)) }
+    var selectedToneName by remember { mutableStateOf(ReminderToneStore.displayName(context)) }
+    var previewRingtone by remember { mutableStateOf<android.media.Ringtone?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            previewRingtone?.stop()
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -540,6 +545,19 @@ fun RemindersScreen(onBack: () -> Unit) {
         }
     }
 
+    val audioPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { selectedUri ->
+        if (selectedUri != null) {
+            runCatching {
+                selectedToneName = ReminderToneStore.importAudio(context, selectedUri)
+                notice = "அலாரம் ஒலி மாற்றப்பட்டது. புதிய நினைவூட்டல்களுக்கும் ஏற்கெனவே அமைத்த நினைவூட்டல்களுக்கும் இது பயன்படுத்தப்படும்."
+            }.onFailure {
+                notice = "இந்த audio file-ஐ திறக்க முடியவில்லை. MP3, M4A, WAV அல்லது OGG file தேர்வு செய்யவும்."
+            }
+        }
+    }
+
     fun persist(updated: List<PersonalReminder>) {
         reminders = updated.sortedBy { it.triggerAtMillis }
         PersonalModulesStore.saveReminders(context, reminders)
@@ -551,6 +569,47 @@ fun RemindersScreen(onBack: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { ModuleHeader("Reminders", "உங்கள் தனிப்பட்ட நினைவூட்டல்கள்", onBack) }
+        item {
+            ModuleCard {
+                Text("அலாரம் ஒலி", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text("தற்போதைய ஒலி: $selectedToneName", color = Cyan, fontSize = 13.sp)
+                Text("உங்கள் தொலைபேசியில் உள்ள audio file-ஐ தேர்வு செய்து அலாரம் ஒலியாக அமைக்கலாம்.", color = Muted, fontSize = 12.sp)
+                OutlinedButton(
+                    onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("தொலைபேசியிலிருந்து ஒலி தேர்வு") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            ReminderToneStore.useDefault(context)
+                            selectedToneName = ReminderToneStore.displayName(context)
+                            previewRingtone?.stop()
+                            previewRingtone = null
+                            notice = "தொலைபேசியின் இயல்புநிலை அலாரம் ஒலி தேர்ந்தெடுக்கப்பட்டது."
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("இயல்புநிலை ஒலி") }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                previewRingtone?.stop()
+                                val ringtone = RingtoneManager.getRingtone(
+                                    context,
+                                    ReminderToneStore.currentUri(context)
+                                ) ?: error("No ringtone available")
+                                ringtone.audioAttributes = ReminderToneStore.audioAttributes()
+                                ringtone.play()
+                                previewRingtone = ringtone
+                                notice = "தேர்ந்தெடுத்த அலாரம் ஒலியை இப்போது கேட்கலாம்."
+                            }.onFailure {
+                                notice = "இந்த ஒலியை Preview செய்ய முடியவில்லை. வேறு audio file தேர்வு செய்யவும்."
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("ஒலியைச் சோதிக்க") }
+                }
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarmAllowed) {
             item {
                 ModuleCard {
@@ -718,7 +777,7 @@ fun RemindersScreen(onBack: () -> Unit) {
         }
         item {
             Text(
-                "குறிப்பு: Android battery management காரணமாக அறிவிப்பு சில நேரங்களில் தேர்ந்தெடுத்த நேரத்தை விடச் சற்று தாமதமாக வரலாம். நினைவூட்டல்கள் இந்தச் சாதனத்திலேயே சேமிக்கப்படும்.",
+                "குறிப்பு: App-ஐ Home அல்லது Recent Apps-ல் இருந்து மூடியிருந்தாலும் அலாரம் இயங்கும். Android Settings-ல் Force stop செய்தால் மட்டும் அந்த அலாரம் ரத்து செய்யப்படும். iQOO-வில் Auto-start மற்றும் Background activity அனுமதிகளை இயக்கவும். நினைவூட்டல்கள் இந்தச் சாதனத்திலேயே சேமிக்கப்படும்.",
                 color = Muted,
                 fontSize = 11.sp
             )
