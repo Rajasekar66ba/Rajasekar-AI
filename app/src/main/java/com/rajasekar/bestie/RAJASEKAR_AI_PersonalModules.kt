@@ -12,6 +12,10 @@ import android.content.BroadcastReceiver as AndroidBroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
+import android.provider.Settings
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -171,26 +175,116 @@ object PersonalModulesStore {
 // -----------------------------------------------------------------------------
 
 object ReminderScheduler {
-    const val CHANNEL_ID = "rajasekar_personal_reminders"
+    const val CHANNEL_ID = "rajasekar_personal_reminders_v2"
+    private const val ACTION_PREFIX = "com.rajasekar.bestie.REMINDER."
     private const val EXTRA_ID = "reminder_id"
     private const val EXTRA_TITLE = "reminder_title"
     private const val EXTRA_NOTE = "reminder_note"
     private const val EXTRA_REPEAT = "reminder_repeat"
     private const val EXTRA_TRIGGER = "reminder_trigger"
 
-    fun schedule(context: Context, reminder: PersonalReminder) {
-        if (!reminder.enabled || reminder.triggerAtMillis <= System.currentTimeMillis()) return
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    enum class ScheduleResult { EXACT, APPROXIMATE, PAST, DISABLED }
+
+    private fun alarmManager(context: Context) =
+        context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+
+    fun canScheduleExact(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager(context).canScheduleExactAlarms()
+
+    fun exactAlarmSettingsIntent(context: Context): Intent =
+        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    fun notificationSettingsIntent(context: Context): Intent =
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    fun notificationsEnabled(context: Context): Boolean {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!manager.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = manager.getNotificationChannel(CHANNEL_ID)
+            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) return false
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return false
+        return true
+    }
+
+    /**
+     * Uses an exact alarm when Android's special Alarms & reminders access is granted.
+     * Otherwise schedules an inexact fallback and tells the UI not to promise exact timing.
+     */
+    fun schedule(context: Context, reminder: PersonalReminder): ScheduleResult {
+        if (!reminder.enabled) return ScheduleResult.DISABLED
+        if (reminder.triggerAtMillis <= System.currentTimeMillis()) return ScheduleResult.PAST
+
+        createNotificationChannel(context)
+        val manager = alarmManager(context)
         val pendingIntent = broadcastPendingIntent(context, reminder)
-        alarmManager.setAndAllowWhileIdle(
-            AlarmManager.RTC_WAKEUP,
-            reminder.triggerAtMillis,
-            pendingIntent
-        )
+
+        return try {
+            if (canScheduleExact(context)) {
+                manager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    reminder.triggerAtMillis,
+                    pendingIntent
+                )
+                ScheduleResult.EXACT
+            } else {
+                // Android 12+ may defer this by up to an hour (or longer under power restrictions).
+                manager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    reminder.triggerAtMillis,
+                    pendingIntent
+                )
+                ScheduleResult.APPROXIMATE
+            }
+        } catch (_: SecurityException) {
+            // Permission may be revoked between the check and scheduling.
+            runCatching {
+                manager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    reminder.triggerAtMillis,
+                    pendingIntent
+                )
+            }
+            ScheduleResult.APPROXIMATE
+        }
+    }
+
+    fun rescheduleAll(context: Context) {
+        val now = System.currentTimeMillis()
+        val reminders = PersonalModulesStore.loadReminders(context)
+        val updated = reminders.map { reminder ->
+            when {
+                !reminder.enabled -> reminder
+                reminder.triggerAtMillis > now -> reminder
+                reminder.repeatDaily -> {
+                    // If today's alert was missed (for example, notifications were disabled),
+                    // try to deliver it when the app returns, then schedule the next day.
+                    postNotification(context, reminder.id, reminder.title, reminder.note)
+                    advanceDaily(reminder)
+                }
+                else -> {
+                    // A one-time alarm may have fired while notification permission was off.
+                    // Retry delivery when the app returns; only mark complete after posting.
+                    val delivered = postNotification(context, reminder.id, reminder.title, reminder.note)
+                    if (delivered) reminder.copy(enabled = false) else reminder
+                }
+            }
+        }
+        if (updated != reminders) PersonalModulesStore.saveReminders(context, updated)
+        updated.filter { it.enabled && it.triggerAtMillis > now }.forEach { schedule(context, it) }
     }
 
     fun cancel(context: Context, id: String) {
-        val intent = Intent(context, ReminderReceiver::class.java).setAction("com.rajasekar.bestie.REMINDER.$id")
+        val intent = Intent(context, ReminderReceiver::class.java).setAction(ACTION_PREFIX + id)
         val pendingIntent = PendingIntent.getBroadcast(
             context,
             id.hashCode(),
@@ -198,15 +292,14 @@ object ReminderScheduler {
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         )
         if (pendingIntent != null) {
-            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            alarmManager.cancel(pendingIntent)
+            alarmManager(context).cancel(pendingIntent)
             pendingIntent.cancel()
         }
     }
 
     private fun broadcastPendingIntent(context: Context, reminder: PersonalReminder): PendingIntent {
         val intent = Intent(context, ReminderReceiver::class.java)
-            .setAction("com.rajasekar.bestie.REMINDER.${reminder.id}")
+            .setAction(ACTION_PREFIX + reminder.id)
             .putExtra(EXTRA_ID, reminder.id)
             .putExtra(EXTRA_TITLE, reminder.title)
             .putExtra(EXTRA_NOTE, reminder.note)
@@ -238,17 +331,23 @@ object ReminderScheduler {
                 "Personal reminders",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Notifications created by your RAJASEKAR AI reminders"
+                description = "Time-sensitive personal reminders from RAJASEKAR AI"
+                enableVibration(true)
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
             }
             manager.createNotificationChannel(channel)
         }
     }
 
-    internal fun postNotification(context: Context, id: String, title: String, note: String) {
+    internal fun postNotification(context: Context, id: String, title: String, note: String): Boolean {
         createNotificationChannel(context)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return
+        if (!notificationsEnabled(context)) return false
 
         val openApp = Intent(context, MainActivity::class.java)
             .putExtra("open_tab", "Reminders")
@@ -259,6 +358,7 @@ object ReminderScheduler {
             openApp,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val message = note.ifBlank { "உங்கள் நினைவூட்டல் நேரம் வந்துவிட்டது." }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, CHANNEL_ID)
         } else {
@@ -268,15 +368,18 @@ object ReminderScheduler {
         val notification = builder
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
-            .setContentText(note.ifBlank { "உங்கள் நினைவூட்டல் நேரம் வந்துவிட்டது." })
-            .setStyle(Notification.BigTextStyle().bigText(note.ifBlank { "உங்கள் நினைவூட்டல் நேரம் வந்துவிட்டது." }))
+            .setContentText(message)
+            .setStyle(Notification.BigTextStyle().bigText(message))
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .setCategory(Notification.CATEGORY_REMINDER)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .setPriority(Notification.PRIORITY_HIGH)
             .build()
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(id.hashCode(), notification)
+        return true
     }
 }
 
@@ -286,41 +389,38 @@ class ReminderReceiver : AndroidBroadcastReceiver() {
         val stored = PersonalModulesStore.loadReminders(context).firstOrNull { it.id == id } ?: return
         if (!stored.enabled) return
 
+        // Ignore an obsolete alarm if the user edited/rescheduled this reminder.
+        if (stored.triggerAtMillis > System.currentTimeMillis() + 2_000L) {
+            ReminderScheduler.schedule(context, stored)
+            return
+        }
+
+        val delivered = ReminderScheduler.postNotification(context, stored.id, stored.title, stored.note)
         if (stored.repeatDaily) {
             val next = ReminderScheduler.advanceDaily(stored)
             val all = PersonalModulesStore.loadReminders(context).map { if (it.id == id) next else it }
             PersonalModulesStore.saveReminders(context, all)
             ReminderScheduler.schedule(context, next)
-        }
-
-        ReminderScheduler.postNotification(
-            context,
-            stored.id,
-            stored.title,
-            stored.note
-        )
-
-        if (!stored.repeatDaily) {
-            // Keep the completed reminder in the list as history, but disable it.
+        } else if (delivered) {
             val all = PersonalModulesStore.loadReminders(context).map {
                 if (it.id == id) it.copy(enabled = false) else it
             }
             PersonalModulesStore.saveReminders(context, all)
         }
+        // If notifications are blocked, keep a one-time reminder pending. It will be
+        // retried by rescheduleAll() after the user grants notification access.
     }
 }
 
 class ReminderBootReceiver : AndroidBroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        val reminders = PersonalModulesStore.loadReminders(context)
-        val updated = reminders.map { reminder ->
-            if (reminder.enabled && reminder.repeatDaily && reminder.triggerAtMillis <= System.currentTimeMillis()) {
-                ReminderScheduler.advanceDaily(reminder)
-            } else reminder
-        }
-        PersonalModulesStore.saveReminders(context, updated)
-        updated.filter { it.enabled }.forEach { ReminderScheduler.schedule(context, it) }
+        val action = intent.action
+        val supported = action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_TIME_CHANGED ||
+            action == Intent.ACTION_TIMEZONE_CHANGED ||
+            action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
+        if (!supported) return
+        ReminderScheduler.rescheduleAll(context)
     }
 }
 
@@ -395,11 +495,27 @@ fun RemindersScreen(onBack: () -> Unit) {
     var selectedTime by remember { mutableStateOf(System.currentTimeMillis() + 60 * 60 * 1000L) }
     var repeatDaily by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
+    var exactAlarmAllowed by remember { mutableStateOf(ReminderScheduler.canScheduleExact(context)) }
+    var notificationsAllowed by remember { mutableStateOf(ReminderScheduler.notificationsEnabled(context)) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        notice = if (granted) "அறிவிப்புகள் அனுமதிக்கப்பட்டன." else "நினைவூட்டல் சேமிக்கப்பட்டது. அறிவிப்புகளைப் பெற Notifications அனுமதி தேவை."
+        notificationsAllowed = ReminderScheduler.notificationsEnabled(context)
+        notice = if (granted) "அறிவிப்பு அனுமதி வழங்கப்பட்டது. நினைவூட்டல் நேரத்தில் அறிவிப்பு வரும்." else "அறிவிப்பு அனுமதி வழங்கப்படவில்லை. அமைப்புகளில் Notifications-ஐ இயக்கவும்."
+    }
+
+    val exactAlarmSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        exactAlarmAllowed = ReminderScheduler.canScheduleExact(context)
+        notificationsAllowed = ReminderScheduler.notificationsEnabled(context)
+        ReminderScheduler.rescheduleAll(context)
+        notice = if (exactAlarmAllowed) {
+            "துல்லியமான நினைவூட்டல் அனுமதி இயக்கப்பட்டது. சேமித்த நினைவூட்டல்கள் மீண்டும் அமைக்கப்பட்டன."
+        } else {
+            "துல்லியமான நினைவூட்டல் அனுமதி இன்னும் வழங்கப்படவில்லை."
+        }
     }
 
     fun persist(updated: List<PersonalReminder>) {
@@ -413,6 +529,36 @@ fun RemindersScreen(onBack: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { ModuleHeader("Reminders", "உங்கள் தனிப்பட்ட நினைவூட்டல்கள்", onBack) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarmAllowed) {
+            item {
+                ModuleCard {
+                    Text("துல்லியமான நேரத்தில் நினைவூட்ட", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Android-ல் ‘Alarms & reminders’ அனுமதி இல்லாமல் அறிவிப்பு ஒரு மணி நேரம் வரை தாமதமாகலாம்.", color = Muted, fontSize = 12.sp)
+                    OutlinedButton(
+                        onClick = { exactAlarmSettingsLauncher.launch(ReminderScheduler.exactAlarmSettingsIntent(context)) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("அலாரம் & நினைவூட்டல்கள் அனுமதியை இயக்கு") }
+                }
+            }
+        }
+        if (!notificationsAllowed) {
+            item {
+                ModuleCard {
+                    Text("அறிவிப்புகள் அனுமதி தேவை", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("நினைவூட்டல் நேரத்தில் notification வர, இந்த app-க்கான Notifications அனுமதியை இயக்கவும்.", color = Muted, fontSize = 12.sp)
+                    OutlinedButton(
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                runCatching { context.startActivity(ReminderScheduler.notificationSettingsIntent(context)) }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Notifications அமைப்புகளைத் திற") }
+                }
+            }
+        }
         item {
             ModuleCard {
                 Text("புதிய நினைவூட்டல்", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
@@ -462,14 +608,19 @@ fun RemindersScreen(onBack: () -> Unit) {
                                     repeatDaily = repeatDaily
                                 )
                                 persist(reminders + reminder)
-                                ReminderScheduler.schedule(context, reminder)
+                                val scheduleResult = ReminderScheduler.schedule(context, reminder)
                                 title = ""
                                 note = ""
                                 repeatDaily = false
-                                notice = "நினைவூட்டல் சேமிக்கப்பட்டது."
-                                if (Build.VERSION.SDK_INT >= 33 &&
-                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                ) {
+                                notice = when (scheduleResult) {
+                                    ReminderScheduler.ScheduleResult.EXACT -> "நினைவூட்டல் சேமிக்கப்பட்டது. தேர்ந்தெடுத்த நேரத்தில் அறிவிப்பு வரும்."
+                                    ReminderScheduler.ScheduleResult.APPROXIMATE -> "நினைவூட்டல் சேமிக்கப்பட்டது. ஆனால் துல்லிய நேரத்திற்கு கீழே உள்ள ‘அலாரம் & நினைவூட்டல்கள்’ அனுமதியை இயக்கவும்."
+                                    ReminderScheduler.ScheduleResult.PAST -> "தேர்ந்தெடுத்த நேரம் கடந்துவிட்டது. எதிர்கால நேரத்தைத் தேர்ந்தெடுக்கவும்."
+                                    ReminderScheduler.ScheduleResult.DISABLED -> "நினைவூட்டல் முடக்கப்பட்டுள்ளது."
+                                }
+                                exactAlarmAllowed = ReminderScheduler.canScheduleExact(context)
+                                notificationsAllowed = ReminderScheduler.notificationsEnabled(context)
+                                if (Build.VERSION.SDK_INT >= 33 && !notificationsAllowed) {
                                     permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 }
                             }
@@ -488,16 +639,15 @@ fun RemindersScreen(onBack: () -> Unit) {
         }
 
         item {
-            val hasPermission = Build.VERSION.SDK_INT < 33 ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            if (!hasPermission) {
-                OutlinedButton(
-                    onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("அறிவிப்புகளை இயக்கு") }
-            } else {
-                Text("அறிவிப்புகள் இயங்குகின்றன", color = Muted, fontSize = 12.sp)
-            }
+            Text(
+                text = when {
+                    !notificationsAllowed -> "அறிவிப்புகள் முடக்கப்பட்டுள்ளன"
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarmAllowed -> "அறிவிப்புகள் அனுமதி உள்ளது; துல்லியமான நேர அனுமதி தேவை"
+                    else -> "அறிவிப்புகளும் துல்லியமான நினைவூட்டல்களும் இயங்கத் தயாராக உள்ளன"
+                },
+                color = if (notificationsAllowed && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || exactAlarmAllowed)) Cyan else Muted,
+                fontSize = 12.sp
+            )
         }
 
         item {
@@ -527,7 +677,10 @@ fun RemindersScreen(onBack: () -> Unit) {
                                     else if (updated.repeatDaily) ReminderScheduler.advanceDaily(updated)
                                     else updated.copy(enabled = false)
                                     persist(reminders.map { if (it.id == reminder.id) future else it })
-                                    ReminderScheduler.schedule(context, future)
+                                    val result = ReminderScheduler.schedule(context, future)
+                                    if (result == ReminderScheduler.ScheduleResult.APPROXIMATE) {
+                                        notice = "நினைவூட்டல் அமைக்கப்பட்டது; துல்லிய நேரத்துக்கு அலாரம் அனுமதியை இயக்கவும்."
+                                    }
                                 } else ReminderScheduler.cancel(context, reminder.id)
                             }
                         )
