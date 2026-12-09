@@ -125,9 +125,28 @@ internal object VoiceCommandEngine {
             repeatDaily = repeatDaily,
             enabled = true
         )
+        val schedule = runCatching { ReminderScheduler.schedule(context, reminder) }
+            .getOrElse {
+                return VoiceExecutionResult(
+                    true,
+                    "நினைவூட்டலை அமைக்க முடியவில்லை. Android Alarm அனுமதிகளையும் notification அமைப்புகளையும் சரிபார்த்து மீண்டும் முயற்சி செய்யுங்கள்.",
+                    "Reminders"
+                )
+            }
+        if (schedule == ReminderScheduler.ScheduleResult.PAST ||
+            schedule == ReminderScheduler.ScheduleResult.DISABLED
+        ) {
+            val message = if (schedule == ReminderScheduler.ScheduleResult.PAST) {
+                "அந்த நேரம் கடந்துவிட்டது. வேறு நேரத்தைச் சொல்லுங்கள்."
+            } else {
+                "நினைவூட்டல் தற்போது முடக்கப்பட்டுள்ளது."
+            }
+            return VoiceExecutionResult(true, message, "Reminders")
+        }
+        // Save only after AlarmManager accepted the alarm. This avoids a reminder
+        // appearing in the list when scheduling itself failed.
         val reminders = PersonalModulesStore.loadReminders(context)
         PersonalModulesStore.saveReminders(context, reminders + reminder)
-        val schedule = ReminderScheduler.schedule(context, reminder)
         val whenText = formatDateTime(triggerAtMillis)
         val response = when (schedule) {
             ReminderScheduler.ScheduleResult.EXACT -> "சரி. $safeTitle நினைவூட்டலை $whenText அமைத்துவிட்டேன்."
