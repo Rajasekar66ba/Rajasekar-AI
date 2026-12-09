@@ -517,6 +517,7 @@ fun RemindersScreen(onBack: () -> Unit) {
     var notice by remember { mutableStateOf("") }
     var exactAlarmAllowed by remember { mutableStateOf(ReminderScheduler.canScheduleExact(context)) }
     var notificationsAllowed by remember { mutableStateOf(ReminderScheduler.notificationsEnabled(context)) }
+    var fullScreenAlarmAllowed by remember { mutableStateOf(ReminderAlarmActions.canUseFullScreenIntent(context)) }
     var selectedToneName by remember { mutableStateOf(ReminderToneStore.displayName(context)) }
     var previewRingtone by remember { mutableStateOf<android.media.Ringtone?>(null) }
     DisposableEffect(Unit) {
@@ -543,6 +544,12 @@ fun RemindersScreen(onBack: () -> Unit) {
         } else {
             "துல்லியமான நினைவூட்டல் அனுமதி இன்னும் வழங்கப்படவில்லை."
         }
+    }
+
+    val fullScreenAlarmSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        fullScreenAlarmAllowed = ReminderAlarmActions.canUseFullScreenIntent(context)
     }
 
     val audioPicker = rememberLauncherForActivityResult(
@@ -640,6 +647,27 @@ fun RemindersScreen(onBack: () -> Unit) {
                 }
             }
         }
+        if (Build.VERSION.SDK_INT >= 34 && !fullScreenAlarmAllowed) {
+            item {
+                ModuleCard {
+                    Text("திரை பூட்டப்பட்டிருந்தாலும் அலாரம் திரை காட்ட", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Android 14 அல்லது அதற்கு மேல், முழுத்திரை அலாரம் அனுமதியை இயக்கினால் அலாரம் வரும் போது STOP / SNOOZE திரை திறக்க முடியும்.",
+                        color = Muted,
+                        fontSize = 12.sp
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            fullScreenAlarmSettingsLauncher.launch(
+                                ReminderAlarmActions.fullScreenIntentSettingsIntent(context)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Full-screen alarm அனுமதியை இயக்கு") }
+                }
+            }
+        }
+
         item {
             ModuleCard {
                 Text("புதிய நினைவூட்டல்", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
