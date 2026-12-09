@@ -70,7 +70,7 @@ internal object VoiceCommandParser {
 
         if (isReminderCreation(text)) {
             val wakeCommand = containsAny(text, "wake me", "wake up", "ezhuppu", "எழுப்பு", "எழுப்பி")
-            val parsedTime = parseDateTime(raw, defaultMorning = wakeCommand, nowMillis = nowMillis)
+            val parsedTime = parseDateTime(raw, defaultMorning = false, nowMillis = nowMillis)
             return VoiceCommand(
                 type = VoiceCommandType.ADD_REMINDER,
                 title = extractTitle(raw, reminder = true).ifBlank { if (wakeCommand) "எழுப்பும் அலாரம்" else "நினைவூட்டல்" },
@@ -123,7 +123,11 @@ internal object VoiceCommandParser {
             else -> 0
         }
         val daily = containsAny(text, "every day", "daily", "தினமும்", "ஒவ்வொரு நாளும்")
-        val hasTimeCue = containsAny(
+        // A numeric HH:mm value is an explicit time even when the user says "3:20க்கு"
+        // without adding the word "மணி". A bare 1..12 hour stays ambiguous until AM/PM
+        // or a day-part (காலை/மாலை/இரவு) is stated; never silently guess.
+        val hasColonTime = Regex("(?<![0-9])\\d{1,2}:[0-5]\\d(?![0-9])").containsMatchIn(text)
+        val hasTimeCue = hasColonTime || containsAny(
             text, " am", "am ", " pm", "pm ", "at ", "mani", "மணி", "o'clock", "மணிக்கு", "காலை", "மாலை", "இரவு", "மதியம்"
         ) || Regex("(?i)\\b(am|pm)\\b").containsMatchIn(text)
 
@@ -149,16 +153,15 @@ internal object VoiceCommandParser {
             return VoiceTimeResult(found = true, error = "நேரத்தைச் சரியாகச் சொல்லுங்கள். உதாரணம்: காலை 7:30.")
         }
 
-        val morning = containsAny(text, "morning", "kaalai", "காலை", "forenoon")
+        val morning = containsAny(text, "morning", "kaalai", "காலை")
         val afternoon = containsAny(text, "afternoon", "mathiyam", "மதியம்")
         val evening = containsAny(text, "evening", "maalai", "மாலை", "night", "iravu", "இரவு")
-        val wakeCommand = containsAny(text, "wake me", "wake up", "ezhuppu", "எழுப்பு", "எழுப்பி")
 
         if (hour in 1..12 && amPm == null) {
             when {
                 morning -> amPm = "am"
                 afternoon || evening -> amPm = "pm"
-                defaultMorning || wakeCommand -> amPm = "am"
+                defaultMorning -> amPm = "am"
                 else -> return VoiceTimeResult(found = true, ambiguous = true)
             }
         }
@@ -201,7 +204,9 @@ internal object VoiceCommandParser {
         text,
         "add task", "add a task", "create task", "new task", "task add", "planner la add", "planner la task",
         "pani ser", "pani add", "velai add", "பணி சேர்", "பணியைச் சேர்", "பணியை சேர்", "புதிய பணி",
-        "வேலை சேர்", "பணியைச் சேர்க்க", "திட்டத்தில் பணி"
+        "வேலை சேர்", "பணியைச் சேர்க்க", "திட்டத்தில் பணி",
+        "பிளானர்ல டாஸ்க் ஆட் பண்ணு", "பிளானர் ல டாஸ்க் ஆட் பண்ணு",
+        "டாஸ்க் ஆட் பண்ணு", "டாஸ்க் சேர்க்க", "பிளானரில் பணி சேர்"
     )
 
     private fun isTaskCompletion(text: String): Boolean = containsAny(
@@ -209,10 +214,20 @@ internal object VoiceCommandParser {
     )
 
     private fun isReminderListRequest(text: String): Boolean =
-        containsAny(text, "show reminders", "list reminders", "my reminders", "reminders sollu", "reminder sollu", "நினைவூட்டல்கள் காட்டு", "நினைவூட்டல் சொல்லு", "என் நினைவூட்டல்கள்", "நினைவூட்டல் பட்டியல்")
+        containsAny(
+            text, "show reminders", "list reminders", "my reminders", "reminders sollu", "reminder sollu",
+            "நினைவூட்டல்கள் காட்டு", "நினைவூட்டல் சொல்லு", "என் நினைவூட்டல்கள்", "நினைவூட்டல் பட்டியல்",
+            "ரிமைண்டர் சொல்லு", "ரிமைண்டர்கள் சொல்லு", "ரிமைண்டர்ஸ் சொல்லு",
+            "ரிமைண்டர் காட்டு", "ரிமைண்டர் பட்டியல்", "என்னுடைய ரிமைண்டர்கள்"
+        )
 
     private fun isTaskListRequest(text: String): Boolean =
-        containsAny(text, "pending tasks", "show tasks", "list tasks", "my tasks", "tasks sollu", "task sollu", "பணிகள் காட்டு", "நிலுவைப் பணிகள்", "நிலுவை பணிகள்", "என் பணிகள்")
+        containsAny(
+            text, "pending tasks", "pending task", "show tasks", "list tasks", "my tasks", "tasks sollu", "task sollu",
+            "பணிகள் காட்டு", "நிலுவைப் பணிகள்", "நிலுவை பணிகள்", "என் பணிகள்",
+            "பெண்டிங் டாஸ்க்", "பெண்டிங் டாஸ்க்ஸ்", "பெண்டிங் டாஸ்க் சொல்லு",
+            "பெண்டிங் டாஸ்க் என்ன", "பாக்கி டாஸ்க்", "முடிக்காத பணிகள்"
+        )
 
     private fun requestedTab(text: String): String? = when {
         containsAny(text, "reminders", "reminder", "நினைவூட்டல்", "நினைவூட்டல்கள்") -> "Reminders"
@@ -241,7 +256,9 @@ internal object VoiceCommandParser {
                 "add task", "create a task", "create task", "new task", "task add pannu", "add pannu task",
                 "planner la task add pannu", "planner la add pannu", "planner la", "planner", "task", "pani add pannu",
                 "pani ser", "velai add pannu", "புதிய பணி", "பணியைச் சேர்க்க", "பணியைச் சேர்", "பணியை சேர்",
-                "பணி சேர்", "வேலை சேர்", "திட்டத்தில் பணி", "சேர்"
+                "பிளானர்ல டாஸ்க் ஆட் பண்ணு", "பிளானர் ல டாஸ்க் ஆட் பண்ணு",
+                "டாஸ்க் ஆட் பண்ணு", "டாஸ்க் சேர்க்க", "பிளானரில் பணி சேர்",
+                "பணி சேர்", "வேலை சேர்", "திட்டத்தில் பணி", "சேர்", "ஆட் பண்ணு"
             )
         }
         var title = stripCommandPhrases(raw, commandPhrases)
@@ -252,7 +269,7 @@ internal object VoiceCommandParser {
             "evening", "maalai", "night", "iravu", "am", "pm", "o'clock", "mani ku", "manikku", "mani",
             "at", "on", "by", "ku", "க்கு", "மணிக்கு", "மணி", "நாளை மறுநாள்", "மறுநாள்", "நாளைக்கு", "நாளை",
             "இன்று", "தினமும்", "ஒவ்வொரு நாளும்", "காலை", "மதியம்", "மாலை", "இரவு", "காலையில்", "இரவில்",
-            "மணிக்கு", "என்று", "பண்ணு", "பண்ணுங்க", "செய்", "சொல்லு"
+            "மணிக்கு", "என்று", "பண்ணு", "பண்ணுங்க", "செய்", "சொல்லு", "க்கு", "டாஸ்க்", "பிளானர்ல"
         )
         removable.forEach { phrase ->
             title = phraseRegex(phrase).replace(title, " ")
