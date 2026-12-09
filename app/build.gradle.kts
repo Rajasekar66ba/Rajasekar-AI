@@ -1,11 +1,54 @@
+import java.io.File
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val workerUrl = providers.gradleProperty("WORKER_URL").orElse("").get()
-val appToken = providers.gradleProperty("APP_TOKEN").orElse("").get()
+// Prefer CI environment variables; Gradle properties remain supported for local builds.
+val workerUrl = providers.environmentVariable("WORKER_URL")
+    .orElse(providers.gradleProperty("WORKER_URL"))
+    .orElse("")
+    .get()
+val appToken = providers.environmentVariable("APP_TOKEN")
+    .orElse(providers.gradleProperty("APP_TOKEN"))
+    .orElse("")
+    .get()
+
+// GitHub Actions run numbers increase automatically for each workflow run.
+// Local builds default to versionCode 1.
+val ciBuildNumber = providers.environmentVariable("GITHUB_RUN_NUMBER")
+    .orElse("1")
+    .get()
+    .toIntOrNull()
+    ?.coerceAtLeast(1) ?: 1
+
+// Decode the permanent signing key into the runner's temporary directory.
+// The keystore itself is never committed to the repository or included in artifacts.
+val keystoreBase64 = providers.environmentVariable("ANDROID_KEYSTORE_BASE64").orNull
+val keystorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
+val keyAliasValue = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
+val keyPasswordValue = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
+
+val releaseKeystoreFile: File? =
+    if (
+        !keystoreBase64.isNullOrBlank() &&
+        !keystorePassword.isNullOrBlank() &&
+        !keyAliasValue.isNullOrBlank() &&
+        !keyPasswordValue.isNullOrBlank()
+    ) {
+        File(
+            System.getProperty("java.io.tmpdir"),
+            "rajasekar-ai-release-${System.getenv("GITHUB_RUN_ID") ?: "local"}.jks"
+        ).apply {
+            parentFile?.mkdirs()
+            writeBytes(Base64.getDecoder().decode(keystoreBase64))
+        }
+    } else {
+        null
+    }
 
 android {
     namespace = "com.rajasekar.bestie"
@@ -15,10 +58,42 @@ android {
         applicationId = "com.rajasekar.bestie"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
-        buildConfigField("String", "WORKER_URL", "\"${workerUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-        buildConfigField("String", "APP_TOKEN", "\"${appToken.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        versionCode = ciBuildNumber
+        versionName = "1.0.$ciBuildNumber"
+        buildConfigField(
+            "String",
+            "WORKER_URL",
+            "\"${workerUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+        )
+        buildConfigField(
+            "String",
+            "APP_TOKEN",
+            "\"${appToken.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+        )
+    }
+
+    signingConfigs {
+        if (releaseKeystoreFile != null) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = keystorePassword
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            // Debug builds remain available for local development.
+        }
+        getByName("release") {
+            isMinifyEnabled = false
+            // The CI workflow validates all four signing secrets before this task runs.
+            if (releaseKeystoreFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {
