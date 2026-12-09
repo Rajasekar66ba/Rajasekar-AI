@@ -107,23 +107,82 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
         tab = "Tools"
     }
 
+    fun persistChat(updated: List<ChatMessage>) {
+        messages = updated
+        prefs.edit().putString("chat", ChatStore.encode(updated)).apply()
+    }
+
+    // Voice commands are executed locally first. Only normal questions are sent to the Worker.
+    fun processVoiceTranscript(spoken: String) {
+        val commandResult = VoiceCommandEngine.execute(context, spoken)
+        input = ""
+        if (commandResult.handled) {
+            val updated = messages + ChatMessage("user", spoken) + ChatMessage("assistant", commandResult.response)
+            persistChat(updated)
+            commandResult.openTab?.let { tab = it }
+            busy = false
+            status = "Ready"
+            onSpeak(commandResult.response)
+            return
+        }
+
+        // Unknown voice requests become a normal Bestie chat turn and are answered aloud.
+        tab = "Chat"
+        val updated = messages + ChatMessage("user", spoken)
+        persistChat(updated)
+        busy = true
+        status = "Thinking"
+        scope.launch {
+            val answer = Api.ask(context, updated, "Bestie")
+            val finalMessages = updated + ChatMessage("assistant", answer)
+            persistChat(finalMessages)
+            busy = false
+            status = "Ready"
+            val spokenAnswer = answer
+                .substringBefore("\n\nதேடலில் கிடைத்த இணைப்புகள்:")
+                .substringBefore("\n\nமேலும் தேட:")
+            onSpeak(spokenAnswer)
+        }
+    }
+
     val speechLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!spoken.isNullOrBlank()) input = spoken
+        if (!spoken.isNullOrBlank()) {
+            processVoiceTranscript(spoken.trim())
+        } else {
+            status = "குரல் தெளிவாகக் கேட்கவில்லை. மீண்டும் முயற்சி செய்யுங்கள்."
+        }
     }
+
+    fun launchSpeechRecognition() {
+        status = "Listening"
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceLanguage)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to JARVIS")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        }
+        runCatching { speechLauncher.launch(intent) }
+            .onFailure { status = "Speech recognition unavailable" }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to JARVIS")
-            }
-            runCatching { speechLauncher.launch(intent) }.onFailure { status = "Speech recognition unavailable" }
-        } else status = "Microphone permission not granted"
+        if (granted) launchSpeechRecognition()
+        else status = "Microphone permission not granted"
+    }
+
+    val launchVoiceInput: () -> Unit = {
+        tab = "Chat"
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            launchSpeechRecognition()
+        } else {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
@@ -138,17 +197,7 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                     "Home" -> HomeScreen(
                         onOpen = { tab = it },
                         onMode = { mode = it; tab = "Chat" },
-                        onVoice = {
-                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
-                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to JARVIS")
-                                }
-                                runCatching { speechLauncher.launch(intent) }.onFailure { status = "Speech recognition unavailable" }
-                            } else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            tab = "Chat"
-                        }
+                        onVoice = { launchVoiceInput() }
                     )
                     "Chat" -> ChatScreen(
                         mode = mode, onMode = { mode = it }, messages = messages,
@@ -178,7 +227,7 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                                 }
                             }
                         },
-                        onMic = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                        onMic = { launchVoiceInput() }
                     )
                     "Memory" -> MemoryScreen(messages.size, onClear = {
                         messages = listOf(ChatMessage("assistant", "உரையாடல் வரலாறு அழிக்கப்பட்டது. இப்போது என்ன உதவி வேண்டும்?"))
@@ -509,10 +558,12 @@ private fun ProfileScreen(
             FilterChip(
                 selected = voiceLanguage == "en-IN",
                 onClick = { onVoiceLanguage("en-IN") },
-                label = { Text("English") }
+                label = { Text("English / Tanglish") }
             )
         }
-        Text("For Tanglish, type using English letters. Voice recognition may convert spoken Tamil into Tamil script.", color = Muted, fontSize = 12.sp)
+        Text("தமிழில் பேச Tamil தேர்வு செய்யவும். Tanglish / English-ல் பேச English / Tanglish தேர்வு செய்யவும்.", color = Muted, fontSize = 12.sp)
+        Text("Voice commands: ‘Jarvis reminder set pannu’, ‘naalaikku kaalai 7 mani ku ezhuppu’, ‘planner la task add pannu’, ‘pending tasks sollu’, ‘stop alarm’. Unknown questions are sent to Bestie AI and spoken back.", color = Muted, fontSize = 12.sp)
+        Text("Voice control starts when you tap the microphone. Always-listening ‘Hey Jarvis’ wake word is a later phase.", color = Muted, fontSize = 11.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Speak replies", color = Color.White)
