@@ -117,6 +117,27 @@ internal object VoiceCommandParser {
         nowMillis: Long = System.currentTimeMillis()
     ): VoiceTimeResult {
         val text = raw.lowercase(Locale.ROOT)
+
+        // Relative reminders: "in 10 minutes", "45 mins later", "2 hours-la",
+        // and Tamil/Tanglish forms such as "10 நிமிடத்தில்" / "2 மணி நேரத்தில்".
+        val relativeDuration = Regex(
+            "(?i)(?<![0-9])(\\d{1,3})\\s*(minutes?|mins?|min|நிமிடங்கள்?|நிமிடத்தில்|நிமிடத்துல|நிமிஷங்கள்?|நிமிஷத்தில்|நிமிஷத்துல|hours?|hrs?|hr|மணி நேரங்கள்?|மணி நேரத்தில்|மணிநேரத்தில்|மணி நேரத்துல)"
+        ).find(text)
+        val hasRelativeCue = containsAny(
+            text, "later", "from now", "in ", "கழித்து", "பிறகு", "அப்புறம்", "நேரத்தில்", "நிமிடத்தில்", "நிமிடத்துல", "நிமிஷத்தில்", "நிமிஷத்துல", "மணிநேரத்தில்", "மணி நேரத்துல"
+        ) || Regex("(?i)(?:\\s+la\\b|-la\\b)").containsMatchIn(text)
+        if (relativeDuration != null && hasRelativeCue) {
+            val amount = relativeDuration.groupValues[1].toLongOrNull() ?: 0L
+            val unit = relativeDuration.groupValues[2]
+            val isHour = unit.contains("hour", true) || unit.contains("hr", true) || (unit.contains("மணி நேர") || unit.contains("மணிநேர"))
+            val maxAmount = if (isHour) 168L else 10_080L
+            if (amount <= 0L || amount > maxAmount) {
+                return VoiceTimeResult(found = true, error = "நேர அளவைச் சரியாகச் சொல்லுங்கள். அதிகபட்சம் 7 நாட்கள் வரை அமைக்கலாம்.")
+            }
+            val durationMillis = amount * if (isHour) 3_600_000L else 60_000L
+            return VoiceTimeResult(found = true, millis = nowMillis + durationMillis)
+        }
+
         val dayOffset = when {
             containsAny(text, "day after tomorrow", "நாளை மறுநாள்", "மறுநாள்") -> 2
             containsAny(text, "tomorrow", "naalaikku", "nalai", "நாளை", "நாளைக்கு") -> 1
@@ -269,7 +290,10 @@ internal object VoiceCommandParser {
             "evening", "maalai", "night", "iravu", "am", "pm", "o'clock", "mani ku", "manikku", "mani",
             "at", "on", "by", "ku", "க்கு", "மணிக்கு", "மணி", "நாளை மறுநாள்", "மறுநாள்", "நாளைக்கு", "நாளை",
             "இன்று", "தினமும்", "ஒவ்வொரு நாளும்", "காலை", "மதியம்", "மாலை", "இரவு", "காலையில்", "இரவில்",
-            "மணிக்கு", "என்று", "பண்ணு", "பண்ணுங்க", "செய்", "சொல்லு", "க்கு", "டாஸ்க்", "பிளானர்ல"
+            "மணிக்கு", "என்று", "பண்ணு", "பண்ணுங்க", "செய்", "சொல்லு", "க்கு", "டாஸ்க்", "பிளானர்ல",
+            "minutes", "minute", "mins", "min", "hours", "hour", "hrs", "hr", "later", "from now", "in", "la",
+            "நிமிடங்கள்", "நிமிடம்", "நிமிடத்தில்", "நிமிடத்துல", "நிமிஷங்கள்", "நிமிஷம்", "நிமிஷத்தில்", "நிமிஷத்துல",
+            "மணி நேரங்கள்", "மணி நேரம்", "மணி நேரத்தில்", "மணிநேரத்தில்", "மணி நேரத்துல", "கழித்து", "பிறகு", "அப்புறம்"
         )
         removable.forEach { phrase ->
             title = phraseRegex(phrase).replace(title, " ")
