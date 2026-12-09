@@ -4,13 +4,15 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Build
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -36,6 +38,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -161,28 +164,71 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
         submitChatPrompt(spoken, fromVoice = true)
     }
 
-    val speechLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!spoken.isNullOrBlank()) {
-            processVoiceTranscript(spoken.trim())
-        } else {
-            status = "குரல் தெளிவாகக் கேட்கவில்லை. மீண்டும் முயற்சி செய்யுங்கள்."
+    val speechRecognizerRef = remember { mutableStateOf<SpeechRecognizer?>(null) }
+
+    DisposableEffect(context) {
+        onDispose {
+            speechRecognizerRef.value?.let { recognizer ->
+                runCatching { recognizer.cancel() }
+                runCatching { recognizer.destroy() }
+            }
+            speechRecognizerRef.value = null
         }
     }
 
     fun launchSpeechRecognition() {
         status = "Listening"
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceLanguage)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to JARVIS")
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        runCatching {
+            speechRecognizerRef.value?.let { previous ->
+                runCatching { previous.cancel() }
+                runCatching { previous.destroy() }
+            }
+            val recognizer = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            ) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) { status = "Listening" }
+                override fun onBeginningOfSpeech() { status = "Listening…" }
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() { status = "Processing voice…" }
+                override fun onError(error: Int) {
+                    status = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                            "குரல் தெளிவாகக் கேட்கவில்லை. மீண்டும் முயற்சி செய்யுங்கள்."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission not granted"
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                            "Speech recognition network error. Internet connection-ஐ சரிபார்க்கவும்."
+                        else -> "Voice recognition failed. மீண்டும் முயற்சி செய்யுங்கள்."
+                    }
+                }
+                override fun onResults(results: Bundle?) {
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()?.trim()
+                    if (!spoken.isNullOrBlank()) processVoiceTranscript(spoken)
+                    else status = "குரல் தெளிவாகக் கேட்கவில்லை. மீண்டும் முயற்சி செய்யுங்கள்."
+                }
+                override fun onPartialResults(partialResults: Bundle?) = Unit
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+            speechRecognizerRef.value = recognizer
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceLanguage)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            }
+            recognizer.startListening(intent)
+        }.onFailure {
+            status = "Speech recognition unavailable on this device"
         }
-        runCatching { speechLauncher.launch(intent) }
-            .onFailure { status = "Speech recognition unavailable" }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
