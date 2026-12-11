@@ -114,6 +114,54 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
         prefs.edit().putString("chat", ChatStore.encode(updated)).apply()
     }
 
+    // Voice commands are executed locally first. Only normal questions are sent to the Worker.
+    // Route BOTH typed chat and spoken transcripts through the same local command engine.
+    // Only ordinary conversation/questions are sent to the online AI Worker.
+    fun submitChatPrompt(rawText: String, fromVoice: Boolean = false) {
+        val prompt = rawText.trim()
+        if (prompt.isBlank() || busy) return
+
+        input = ""
+        if (fromVoice) tab = "Chat"
+
+        val updated = messages + ChatMessage("user", prompt)
+        val commandResult = VoiceCommandEngine.execute(context, prompt)
+
+        if (commandResult.handled) {
+            persistChat(updated + ChatMessage("assistant", commandResult.response))
+            commandResult.openTab?.let { tab = it }
+            busy = false
+            status = "Ready"
+            if (fromVoice || prefs.getBoolean("speak_replies", false)) {
+                speakAssistant(commandResult.response)
+            }
+            return
+        }
+
+        // Not a supported local command: continue as a normal AI conversation.
+        persistChat(updated)
+        busy = true
+        status = "Thinking"
+        val requestMode = if (fromVoice) "Bestie" else mode
+        scope.launch {
+            val answer = Api.ask(context, updated, requestMode)
+            val finalMessages = updated + ChatMessage("assistant", answer)
+            persistChat(finalMessages)
+            busy = false
+            status = "Ready"
+            if (fromVoice || prefs.getBoolean("speak_replies", false)) {
+                val spokenAnswer = answer
+                    .substringBefore("\n\nதேடலில் கிடைத்த இணைப்புகள்:")
+                    .substringBefore("\n\nமேலும் தேட:")
+                speakAssistant(spokenAnswer)
+            }
+        }
+    }
+
+    fun processVoiceTranscript(spoken: String) {
+        submitChatPrompt(spoken, fromVoice = true)
+    }
+
     var activeSpeechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     // Each microphone tap owns one recognition session. Late callbacks from a
     // destroyed recognizer must never start a second (fallback) recording session.
@@ -132,38 +180,6 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
         // One-shot voice mode: speech output must never leave/restart the microphone.
         stopVoiceCapture()
         onSpeak(text)
-    }
-
-    fun processVoiceTranscript(spoken: String) {
-        val commandResult = VoiceCommandEngine.execute(context, spoken)
-        input = ""
-        if (commandResult.handled) {
-            val updated = messages + ChatMessage("user", spoken) + ChatMessage("assistant", commandResult.response)
-            persistChat(updated)
-            commandResult.openTab?.let { tab = it }
-            busy = false
-            status = "Ready"
-            speakAssistant(commandResult.response)
-            return
-        }
-
-        // Unknown voice requests become a normal Bestie chat turn and are answered aloud.
-        tab = "Chat"
-        val updated = messages + ChatMessage("user", spoken)
-        persistChat(updated)
-        busy = true
-        status = "Thinking"
-        scope.launch {
-            val answer = Api.ask(context, updated, "Bestie")
-            val finalMessages = updated + ChatMessage("assistant", answer)
-            persistChat(finalMessages)
-            busy = false
-            status = "Ready"
-            val spokenAnswer = answer
-                .substringBefore("\n\nதேடலில் கிடைத்த இணைப்புகள்:")
-                .substringBefore("\n\nமேலும் தேட:")
-            speakAssistant(spokenAnswer)
-        }
     }
 
     fun speechErrorMessage(error: Int): String = when (error) {
@@ -321,31 +337,7 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                     "Chat" -> ChatScreen(
                         mode = mode, onMode = { mode = it }, messages = messages,
                         input = input, onInput = { input = it }, busy = busy,
-                        onSend = {
-                            val prompt = input.trim()
-                            if (prompt.isNotEmpty() && !busy) {
-                                val updated = messages + ChatMessage("user", prompt)
-                                messages = updated
-                                input = ""
-                                prefs.edit().putString("chat", ChatStore.encode(updated)).apply()
-                                busy = true
-                                status = "Thinking"
-                                scope.launch {
-                                    val answer = Api.ask(context, updated, mode)
-                                    val finalMessages = updated + ChatMessage("assistant", answer)
-                                    messages = finalMessages
-                                    prefs.edit().putString("chat", ChatStore.encode(finalMessages)).apply()
-                                    busy = false
-                                    status = "Ready"
-                                    if (prefs.getBoolean("speak_replies", false)) {
-                                        val spokenAnswer = answer
-                                            .substringBefore("\n\nதேடலில் கிடைத்த இணைப்புகள்:")
-                                            .substringBefore("\n\nமேலும் தேட:")
-                                        speakAssistant(spokenAnswer)
-                                    }
-                                }
-                            }
-                        },
+                        onSend = { submitChatPrompt(input) },
                         onMic = { launchVoiceInput() }
                     )
                     "Memory" -> MemoryScreen(messages.size, onClear = {
