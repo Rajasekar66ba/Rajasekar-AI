@@ -218,7 +218,11 @@ internal object VoiceCommandParser {
         text,
         "remind me", "remind pannu", "reminder pannu", "reminder venum", "reminder set", "set reminder", "set a reminder", "create reminder",
         "alarm set", "set alarm", "set an alarm", "alarm podu", "wake me", "wake up", "ezhuppu", "nyabagam pannu",
-        "நினைவூட்டல் அமை", "நினைவூட்டு", "அலாரம் அமை", "அலாரம் போடு", "என்னை எழுப்பு", "எழுப்பி விடு", "எழுப்பு", "நினைவில் வை"
+        "நினைவூட்டல் அமை", "நினைவூட்டு", "அலாரம் அமை", "அலாரம் போடு", "என்னை எழுப்பு", "எழுப்பி விடு", "எழுப்பு", "நினைவில் வை",
+        "ரிமைண்டர் செட்", "ரிமைண்டரை செட்", "ரிமைண்டர் வை", "ரிமைண்டர் போடு", "அலாரம் செட்", "அலாரத்தை செட்",
+        "அலாரம் வை", "அலாரம் போட", "நினைவூட்டலை அமை", "நினைவூட்டல் வை", "நினைவூட்டல் போடு",
+        "reminder podu", "reminder vai", "alarm vai", "alarm set pannu", "set alarm for me", "set reminder for me",
+        "schedule a reminder", "schedule an alarm", "remind me at", "remind me in", "wake me at", "wake me in"
     )
 
     private fun isTaskCreation(text: String): Boolean = containsAny(
@@ -268,7 +272,8 @@ internal object VoiceCommandParser {
                 "set a reminder for", "set a reminder", "set reminder for", "set reminder", "create reminder for",
                 "create reminder", "reminder set pannu", "reminder set", "alarm set pannu", "set an alarm for",
                 "set an alarm", "set alarm for", "set alarm", "alarm set", "alarm", "reminder",
-                "எனக்கு நினைவூட்டு", "நினைவூட்டல் அமை", "நினைவூட்டு", "அலாரம் அமை", "அலாரம்", "என்னை எழுப்பு",
+                "எனக்கு நினைவூட்டு", "நினைவூட்டல் அமை", "நினைவூட்டு", "அலாரம் அமை", "அலாரம் செட்", "அலாரம் வை", "அலாரம் போடு", "அலாரம்", "என்னை எழுப்பு",
+                "ரிமைண்டர் செட்", "ரிமைண்டர் வை", "ரிமைண்டர் போடு", "நினைவூட்டல் வை", "நினைவூட்டல் போடு",
                 "எழுப்பி விடு", "எழுப்பு", "நினைவில் வை", "nyabagam pannu", "ezhuppu", "wake me up", "wake up"
             )
         } else {
