@@ -124,7 +124,7 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
             commandResult.openTab?.let { tab = it }
             busy = false
             status = "Ready"
-            onSpeak(commandResult.response)
+            speakAssistant(commandResult.response)
             return
         }
 
@@ -143,11 +143,29 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
             val spokenAnswer = answer
                 .substringBefore("\n\nதேடலில் கிடைத்த இணைப்புகள்:")
                 .substringBefore("\n\nமேலும் தேட:")
-            onSpeak(spokenAnswer)
+            speakAssistant(spokenAnswer)
         }
     }
 
     var activeSpeechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    // Each microphone tap owns one recognition session. Late callbacks from a
+    // destroyed recognizer must never start a second (fallback) recording session.
+    var recognitionSessionId by remember { mutableIntStateOf(0) }
+
+    fun stopVoiceCapture() {
+        recognitionSessionId++ // invalidate every callback already queued by Android
+        activeSpeechRecognizer?.let { recognizer ->
+            runCatching { recognizer.cancel() }
+            runCatching { recognizer.destroy() }
+        }
+        activeSpeechRecognizer = null
+    }
+
+    fun speakAssistant(text: String) {
+        // One-shot voice mode: speech output must never leave/restart the microphone.
+        stopVoiceCapture()
+        onSpeak(text)
+    }
 
     fun speechErrorMessage(error: Int): String = when (error) {
         SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error. Check the microphone and try again."
@@ -168,10 +186,8 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
         }
 
         fun startRecognition(useOnDevice: Boolean, allowFallback: Boolean) {
-            activeSpeechRecognizer?.let { old ->
-                runCatching { old.cancel() }
-                runCatching { old.destroy() }
-            }
+            stopVoiceCapture()
+            val thisSession = recognitionSessionId
 
             val recognizer = try {
                 if (useOnDevice && android.os.Build.VERSION.SDK_INT >= 31 &&
@@ -192,15 +208,23 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
             activeSpeechRecognizer = recognizer
             status = "Listening"
             recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) { status = "Listening" }
-                override fun onBeginningOfSpeech() { status = "Listening" }
+                override fun onReadyForSpeech(params: Bundle?) {
+                    if (thisSession == recognitionSessionId) status = "Listening"
+                }
+                override fun onBeginningOfSpeech() {
+                    if (thisSession == recognitionSessionId) status = "Listening"
+                }
                 override fun onRmsChanged(rmsdB: Float) = Unit
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
-                override fun onEndOfSpeech() { status = "Processing voice…" }
+                override fun onEndOfSpeech() {
+                    if (thisSession == recognitionSessionId) status = "Processing voice…"
+                }
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
                 override fun onResults(results: Bundle?) {
-                    if (activeSpeechRecognizer === recognizer) activeSpeechRecognizer = null
+                    if (thisSession != recognitionSessionId || activeSpeechRecognizer !== recognizer) return
+                    recognitionSessionId++ // close this one-shot session before destroying it
+                    activeSpeechRecognizer = null
                     runCatching { recognizer.destroy() }
                     val spoken = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -216,9 +240,16 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                 override fun onPartialResults(partialResults: Bundle?) = Unit
 
                 override fun onError(error: Int) {
-                    if (activeSpeechRecognizer === recognizer) activeSpeechRecognizer = null
+                    // Android may deliver a late ERROR after onResults/destroy(). Ignore it.
+                    if (thisSession != recognitionSessionId || activeSpeechRecognizer !== recognizer) return
+                    recognitionSessionId++
+                    activeSpeechRecognizer = null
                     runCatching { recognizer.destroy() }
-                    if (useOnDevice && allowFallback) {
+                    // Silence/no-match is a completed user attempt, not a reason to
+                    // silently reopen the microphone with the network recognizer.
+                    if (error != SpeechRecognizer.ERROR_NO_MATCH &&
+                        error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT &&
+                        useOnDevice && allowFallback) {
                         status = "On-device voice unavailable. Trying phone speech service…"
                         startRecognition(useOnDevice = false, allowFallback = false)
                     } else {
@@ -254,11 +285,7 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
 
     DisposableEffect(Unit) {
         onDispose {
-            activeSpeechRecognizer?.let { recognizer ->
-                runCatching { recognizer.cancel() }
-                runCatching { recognizer.destroy() }
-            }
-            activeSpeechRecognizer = null
+            stopVoiceCapture()
         }
     }
 
@@ -304,32 +331,18 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                                 prefs.edit().putString("chat", ChatStore.encode(updated)).apply()
                                 busy = true
                                 status = "Thinking"
-                                // Typed chat commands must use the same on-device command engine
-                                // as microphone transcripts. Previously only voice input did this,
-                                // so typed alarm requests went straight to the AI Worker, which
-                                // could say an alarm was set without scheduling anything.
-                                val localCommand = VoiceCommandEngine.execute(context, prompt)
-                                if (localCommand.handled) {
-                                    val finalMessages = updated + ChatMessage("assistant", localCommand.response)
-                                    persistChat(finalMessages)
-                                    localCommand.openTab?.let { tab = it }
+                                scope.launch {
+                                    val answer = Api.ask(context, updated, mode)
+                                    val finalMessages = updated + ChatMessage("assistant", answer)
+                                    messages = finalMessages
+                                    prefs.edit().putString("chat", ChatStore.encode(finalMessages)).apply()
                                     busy = false
                                     status = "Ready"
-                                    if (prefs.getBoolean("speak_replies", false)) onSpeak(localCommand.response)
-                                } else {
-                                    scope.launch {
-                                        val answer = Api.ask(context, updated, mode)
-                                        val finalMessages = updated + ChatMessage("assistant", answer)
-                                        messages = finalMessages
-                                        prefs.edit().putString("chat", ChatStore.encode(finalMessages)).apply()
-                                        busy = false
-                                        status = "Ready"
-                                        if (prefs.getBoolean("speak_replies", false)) {
-                                            val spokenAnswer = answer
-                                                .substringBefore("\n\nதேடலில் கிடைத்த இணைப்புகள்:")
-                                                .substringBefore("\n\nமேலும் தேட:")
-                                            onSpeak(spokenAnswer)
-                                        }
+                                    if (prefs.getBoolean("speak_replies", false)) {
+                                        val spokenAnswer = answer
+                                            .substringBefore("\n\nதேடலில் கிடைத்த இணைப்புகள்:")
+                                            .substringBefore("\n\nமேலும் தேட:")
+                                        speakAssistant(spokenAnswer)
                                     }
                                 }
                             }
