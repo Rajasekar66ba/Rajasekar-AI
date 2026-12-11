@@ -304,18 +304,32 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                                 prefs.edit().putString("chat", ChatStore.encode(updated)).apply()
                                 busy = true
                                 status = "Thinking"
-                                scope.launch {
-                                    val answer = Api.ask(context, updated, mode)
-                                    val finalMessages = updated + ChatMessage("assistant", answer)
-                                    messages = finalMessages
-                                    prefs.edit().putString("chat", ChatStore.encode(finalMessages)).apply()
+                                // Typed chat commands must use the same on-device command engine
+                                // as microphone transcripts. Previously only voice input did this,
+                                // so typed alarm requests went straight to the AI Worker, which
+                                // could say an alarm was set without scheduling anything.
+                                val localCommand = VoiceCommandEngine.execute(context, prompt)
+                                if (localCommand.handled) {
+                                    val finalMessages = updated + ChatMessage("assistant", localCommand.response)
+                                    persistChat(finalMessages)
+                                    localCommand.openTab?.let { tab = it }
                                     busy = false
                                     status = "Ready"
-                                    if (prefs.getBoolean("speak_replies", false)) {
-                                        val spokenAnswer = answer
-                                            .substringBefore("\n\nதேடலில் கிடைத்த இணைப்புகள்:")
-                                            .substringBefore("\n\nமேலும் தேட:")
-                                        onSpeak(spokenAnswer)
+                                    if (prefs.getBoolean("speak_replies", false)) onSpeak(localCommand.response)
+                                } else {
+                                    scope.launch {
+                                        val answer = Api.ask(context, updated, mode)
+                                        val finalMessages = updated + ChatMessage("assistant", answer)
+                                        messages = finalMessages
+                                        prefs.edit().putString("chat", ChatStore.encode(finalMessages)).apply()
+                                        busy = false
+                                        status = "Ready"
+                                        if (prefs.getBoolean("speak_replies", false)) {
+                                            val spokenAnswer = answer
+                                                .substringBefore("\n\nதேடலில் கிடைத்த இணைப்புகள்:")
+                                                .substringBefore("\n\nமேலும் தேட:")
+                                            onSpeak(spokenAnswer)
+                                        }
                                     }
                                 }
                             }
