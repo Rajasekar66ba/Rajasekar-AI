@@ -90,6 +90,117 @@ internal object NotesStore {
     }
 }
 
+
+/** Local chat/voice note commands. Notes never leave the phone. */
+internal object NotesCommandEngine {
+    private const val PREFS = "rajasekar_notes_commands"
+    private const val PENDING_STEP = "pending_step"
+    private const val PENDING_TITLE = "pending_title"
+
+    fun execute(context: Context, rawText: String): VoiceExecutionResult? {
+        val text = rawText.trim()
+        if (text.isBlank()) return null
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val step = prefs.getString(PENDING_STEP, null)
+        val normalized = text.lowercase(Locale.ROOT)
+
+        if (normalized in listOf("cancel", "cancel note", "ரத்து", "வேண்டாம்")) {
+            if (step != null) {
+                prefs.edit().remove(PENDING_STEP).remove(PENDING_TITLE).apply()
+                return VoiceExecutionResult(true, "சரி. Note உருவாக்குவதை ரத்து செய்துவிட்டேன்.")
+            }
+        }
+
+        if (isListRequest(normalized)) {
+            val notes = NotesStore.load(context)
+            if (notes.isEmpty()) return VoiceExecutionResult(true, "இன்னும் Notes எதுவும் சேமிக்கப்படவில்லை.", "Notes")
+            val summary = notes.take(8).joinToString(". ") { note ->
+                val body = note.content.take(100)
+                if (body.isBlank()) note.title else "${note.title}: $body"
+            }
+            return VoiceExecutionResult(true, "சேமித்த Notes: $summary", "Notes")
+        }
+
+        val deletePrefix = listOf("delete note", "remove note", "குறிப்பை நீக்கு", "நோட்டை நீக்கு")
+            .firstOrNull { normalized.startsWith(it) }
+        if (deletePrefix != null) {
+            val target = text.drop(deletePrefix.length).trim().trim(':', '-', ' ')
+            if (target.isBlank()) return VoiceExecutionResult(true, "எந்த Note-ஐ நீக்க வேண்டும்? பெயரைச் சொல்லுங்கள்.", "Notes")
+            val notes = NotesStore.load(context)
+            val match = notes.firstOrNull { it.title.equals(target, true) || it.title.contains(target, true) }
+                ?: return VoiceExecutionResult(true, "‘$target’ என்ற Note கிடைக்கவில்லை.", "Notes")
+            NotesStore.save(context, notes.filterNot { it.id == match.id })
+            return VoiceExecutionResult(true, "‘${match.title}’ Note-ஐ நீக்கிவிட்டேன்.", "Notes")
+        }
+
+        // One-shot form: "save note title: Shopping content: Buy milk".
+        val inline = Regex("""(?is)^(?:please\s+)?(?:save|add|create)\s+note\s+(?:title\s*[:=-]?\s*)?(.+?)\s+(?:content|details|note)\s*[:=-]\s*(.+)$""")
+            .find(text)
+        if (inline != null) {
+            val title = inline.groupValues[1].trim().trim(':', '-', ' ')
+            val content = inline.groupValues[2].trim()
+            return saveNote(context, title, content)
+        }
+
+        if (step == "TITLE") {
+            val title = text.removePrefixIgnoreCase("title").trim().trim(':', '-', ' ')
+            if (title.isBlank()) return VoiceExecutionResult(true, "Note-க்கு ஒரு title சொல்லுங்கள்.", "Notes")
+            prefs.edit().putString(PENDING_TITLE, title).putString(PENDING_STEP, "CONTENT").apply()
+            return VoiceExecutionResult(true, "சரி. ‘$title’ என்ற title வைத்துவிட்டேன். இப்போது Note content என்ன?", "Notes")
+        }
+        if (step == "CONTENT") {
+            val title = prefs.getString(PENDING_TITLE, null).orEmpty()
+            prefs.edit().remove(PENDING_STEP).remove(PENDING_TITLE).apply()
+            return saveNote(context, title, text)
+        }
+
+        if (isCreateRequest(normalized)) {
+            val titleMatch = Regex("""(?is)\btitle\s*[:=-]?\s*(.+?)(?:\s+\b(?:content|details)\b\s*[:=-]?\s*(.*))?$""").find(text)
+            if (titleMatch != null && titleMatch.groupValues[1].isNotBlank() && titleMatch.groupValues[2].isNotBlank()) {
+                return saveNote(context, titleMatch.groupValues[1].trim(), titleMatch.groupValues[2].trim())
+            }
+            if (titleMatch != null && titleMatch.groupValues[1].isNotBlank()) {
+                val title = titleMatch.groupValues[1].trim()
+                prefs.edit().putString(PENDING_TITLE, title).putString(PENDING_STEP, "CONTENT").apply()
+                return VoiceExecutionResult(true, "சரி. ‘$title’ என்ற title வைத்துவிட்டேன். இப்போது Note content என்ன?", "Notes")
+            }
+            prefs.edit().putString(PENDING_STEP, "TITLE").apply()
+            return VoiceExecutionResult(true, "எந்த Note-ஐ சேர்க்க வேண்டும்? அதன் title-ஐச் சொல்லுங்கள்.", "Notes")
+        }
+        return null
+    }
+
+    private fun isCreateRequest(text: String): Boolean = listOf(
+        "save note", "add note", "create note", "new note", "remember this", "save this note",
+        "note save", "குறிப்பு சேமி", "குறிப்பை சேமி", "புதிய குறிப்பு", "நினைவில் வை"
+    ).any { text.contains(it) }
+
+    private fun isListRequest(text: String): Boolean = listOf(
+        "show notes", "show my notes", "list notes", "my notes", "read notes", "குறிப்புகளைக் காட்டு", "என் குறிப்புகள்"
+    ).any { text.contains(it) }
+
+    private fun saveNote(context: Context, title: String, content: String): VoiceExecutionResult {
+        val cleanTitle = title.trim()
+        val cleanContent = content.trim()
+        if (cleanTitle.isBlank() || cleanContent.isBlank()) {
+            return VoiceExecutionResult(true, "Note title மற்றும் content இரண்டும் தேவை. மீண்டும் சொல்லுங்கள்.", "Notes")
+        }
+        val now = System.currentTimeMillis()
+        val notes = NotesStore.load(context)
+        val existing = notes.firstOrNull { it.title.equals(cleanTitle, ignoreCase = true) }
+        val updated = if (existing == null) {
+            notes + PersonalNote(UUID.randomUUID().toString(), cleanTitle, cleanContent, now)
+        } else {
+            notes.map { if (it.id == existing.id) it.copy(content = cleanContent, updatedAt = now) else it }
+        }
+        NotesStore.save(context, updated)
+        return VoiceExecutionResult(true, "சரி. ‘$cleanTitle’ Note இந்த phone-ல் சேமிக்கப்பட்டது.", "Notes")
+    }
+
+    private fun String.removePrefixIgnoreCase(prefix: String): String =
+        if (startsWith(prefix, ignoreCase = true)) drop(prefix.length) else this
+}
+
 @Composable
 internal fun NotesScreen() {
     val context = androidx.compose.ui.platform.LocalContext.current
