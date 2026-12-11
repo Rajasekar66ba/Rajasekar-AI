@@ -21,6 +21,8 @@ internal object VoiceCommandEngine {
 
     fun execute(context: Context, spokenText: String): VoiceExecutionResult {
         val appContext = context.applicationContext
+        // Phone actions are handled locally before reminder/planner parsing or cloud chat.
+        PhoneControlEngine.execute(appContext, spokenText)?.let { return it }
         val prefs = appContext.getSharedPreferences(VOICE_PREFS, Context.MODE_PRIVATE)
         val command = VoiceCommandParser.parse(spokenText)
 
