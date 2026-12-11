@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        launchTab.value = intent?.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner") } ?: "Home"
+        launchTab.value = intent?.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner", "Notes") } ?: "Home"
         tts = TextToSpeech(this) { _ -> }
         setContent { RajasekarApp(initialTab = launchTab.value, onSpeak = { text ->
             val replyLocale = if (text.any { it in '\u0B80'..'\u0BFF' }) {
@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        launchTab.value = intent.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner") } ?: "Home"
+        launchTab.value = intent.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner", "Notes") } ?: "Home"
     }
 
     override fun onDestroy() {
@@ -105,7 +105,7 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
         )
     }
 
-    BackHandler(enabled = tab == "Reminders" || tab == "Planner") {
+    BackHandler(enabled = tab == "Reminders" || tab == "Planner" || tab == "Notes") {
         tab = "Tools"
     }
 
@@ -347,6 +347,7 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                     "Tools" -> ToolsScreen(onOpen = { tab = it })
                     "Reminders" -> RemindersScreen(onBack = { tab = "Tools" })
                     "Planner" -> PlannerScreen(onBack = { tab = "Tools" })
+                     "Notes" -> NotesScreen()
                     else -> ProfileScreen(
                         speakReplies = prefs.getBoolean("speak_replies", false),
                         onSpeakReplies = { prefs.edit().putBoolean("speak_replies", it).apply() },
@@ -361,7 +362,7 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                 NavigationBar(containerColor = Color(0xFF081A2A), contentColor = Cyan) {
                     listOf("Home", "Chat", "Memory", "Tools", "Profile").forEach { item ->
                         NavigationBarItem(
-                            selected = tab == item || (item == "Tools" && tab in listOf("Reminders", "Planner")),
+                            selected = tab == item || (item == "Tools" && tab in listOf("Reminders", "Planner", "Notes")),
                             onClick = { tab = item },
                             icon = {
                                 Icon(
@@ -463,7 +464,7 @@ private fun HomeScreen(onOpen: (String) -> Unit, onMode: (String) -> Unit, onVoi
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { (name, icon) ->
                             Card(
-                                onClick = { onOpen(if (name == "Reminders" || name == "Planner") name else "Tools") },
+                                onClick = { onOpen(if (name == "Reminders" || name == "Planner" || name == "Notes") name else "Tools") },
                                 modifier = Modifier.weight(1f),
                                 colors = CardDefaults.cardColors(containerColor = Panel),
                                 shape = RoundedCornerShape(14.dp)
@@ -609,7 +610,7 @@ private fun ToolsScreen(onOpen: (String) -> Unit) {
     val names = listOf(
         Triple("Reminders", "Create and manage personal reminders", true),
         Triple("Planner", "Organize tasks, appointments and goals", true),
-        Triple("Notes", "Capture ideas and personal notes", false),
+        Triple("Notes", "Capture ideas and personal notes", true),
         Triple("Finance", "Track income, expenses and budgets", false),
         Triple("Travel", "Plan trips and save itineraries", false),
         Triple("Shopping", "Build personal shopping lists", false),
