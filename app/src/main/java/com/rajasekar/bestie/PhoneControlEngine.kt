@@ -30,13 +30,23 @@ internal object PhoneControlEngine {
         val text = normalize(rawText)
         if (text.isBlank()) return null
 
-        if (containsAny(text, "volume up", "increase volume", "turn up volume", "sound increase", "சத்தம் கூட்டு", "வால்யூம் கூட்டு", "வால்யூம் அதிகப்படுத்து", "சத்தத்தை அதிகப்படுத்து")) {
-            adjustVolume(context, AudioManager.ADJUST_RAISE)
-            return result("சரி. Volume அதிகரித்துவிட்டேன்.", "Volume increased.")
+        if (containsAny(
+                text,
+                "volume up", "increase volume", "turn up volume", "sound increase", "volume increase",
+                "make volume louder", "louder", "volume high", "volume athigama", "satham athigama",
+                "சத்தம் கூட்டு", "சத்தத்தை கூட்டு", "சத்தம் அதிகம்", "சத்தத்தை அதிகப்படுத்து",
+                "வால்யூம் கூட்டு", "வால்யூம் அதிகப்படுத்து", "ஒலி அதிகப்படுத்து", "ஒலியை கூட்டு"
+            )) {
+            return adjustMediaVolume(context, increase = true)
         }
-        if (containsAny(text, "volume down", "decrease volume", "turn down volume", "sound decrease", "சத்தம் குறை", "வால்யூம் குறை", "வால்யூம் குறைத்துவிடு", "சத்தத்தை குறை")) {
-            adjustVolume(context, AudioManager.ADJUST_LOWER)
-            return result("சரி. Volume குறைத்துவிட்டேன்.", "Volume decreased.")
+        if (containsAny(
+                text,
+                "volume down", "decrease volume", "turn down volume", "sound decrease", "volume decrease",
+                "make volume lower", "quieter", "volume low", "volume kammi", "satham kammi",
+                "சத்தம் குறை", "சத்தத்தை குறை", "சத்தம் குறைத்துவிடு", "வால்யூம் குறை",
+                "வால்யூம் குறைத்துவிடு", "ஒலி குறை", "ஒலியை குறை"
+            )) {
+            return adjustMediaVolume(context, increase = false)
         }
         if (containsAny(text, "mute", "silence phone", "phone silent", "மியூட்", "சைலண்ட் போடு", "சத்தம் நிறுத்து")) {
             adjustVolume(context, AudioManager.ADJUST_MUTE)
@@ -85,9 +95,44 @@ internal object PhoneControlEngine {
     private fun result(ta: String, en: String): VoiceExecutionResult =
         VoiceExecutionResult(true, if (ta.isNotBlank()) ta else en)
 
-    private fun adjustVolume(context: Context, direction: Int) {
-        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+    /**
+     * Change media volume by a clearly noticeable 10% of the device's media range.
+     * A single ADJUST_RAISE/LOWER step can be too small on some OEM volume curves.
+     */
+    private fun adjustMediaVolume(context: Context, increase: Boolean): VoiceExecutionResult {
+        return try {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val stream = AudioManager.STREAM_MUSIC
+            val current = audio.getStreamVolume(stream)
+            val maximum = audio.getStreamMaxVolume(stream)
+            val minimum = 0
+            val step = (maximum * 0.10f).toInt().coerceAtLeast(1)
+            val target = if (increase) {
+                (current + step).coerceAtMost(maximum)
+            } else {
+                (current - step).coerceAtLeast(minimum)
+            }
+
+            if (target == current) {
+                if (increase) {
+                    VoiceExecutionResult(true, "Media volume ஏற்கனவே maximum-ல் உள்ளது.")
+                } else {
+                    VoiceExecutionResult(true, "Media volume ஏற்கனவே minimum-ல் உள்ளது.")
+                }
+            } else {
+                audio.setStreamVolume(stream, target, AudioManager.FLAG_SHOW_UI)
+                val percent = ((target * 100f) / maximum.coerceAtLeast(1)).toInt()
+                VoiceExecutionResult(
+                    true,
+                    if (increase) "சரி. Media volume அதிகரித்துவிட்டேன். இப்போது சுமார் $percent%."
+                    else "சரி. Media volume குறைத்துவிட்டேன். இப்போது சுமார் $percent%."
+                )
+            }
+        } catch (_: SecurityException) {
+            VoiceExecutionResult(true, "Media volume-ஐ மாற்ற Android அனுமதி மறுத்தது. Phone volume settings-ஐச் சரிபார்க்கவும்.")
+        } catch (_: Exception) {
+            VoiceExecutionResult(true, "Media volume-ஐ மாற்ற முடியவில்லை. மீண்டும் முயற்சி செய்யுங்கள்.")
+        }
     }
 
     private fun launchSettings(context: Context, action: String, label: String, tamil: String): VoiceExecutionResult =
