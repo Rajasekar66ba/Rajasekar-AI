@@ -135,6 +135,17 @@ internal object PhoneControlEngine {
         }
     }
 
+    // Used by the mute command. Keep this separate from the percentage-based
+    // media volume step so mute/unmute semantics remain controlled by Android.
+    private fun adjustVolume(context: Context, direction: Int) {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audio.adjustStreamVolume(
+            AudioManager.STREAM_MUSIC,
+            direction,
+            AudioManager.FLAG_SHOW_UI
+        )
+    }
+
     private fun launchSettings(context: Context, action: String, label: String, tamil: String): VoiceExecutionResult =
         launchIntent(context, Intent(action), label, tamil)
 
