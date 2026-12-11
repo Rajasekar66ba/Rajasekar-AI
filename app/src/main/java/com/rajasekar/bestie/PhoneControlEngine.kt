@@ -33,7 +33,7 @@ internal object PhoneControlEngine {
         if (containsAny(
                 text,
                 "volume up", "increase volume", "turn up volume", "sound increase", "volume increase",
-                "make volume louder", "louder", "volume high", "volume athigama", "satham athigama",
+                "make volume louder", "louder", "volume high", "increase media volume", "media volume up", "sound up", "volume konjam increase", "volume athigama", "satham athigama",
                 "சத்தம் கூட்டு", "சத்தத்தை கூட்டு", "சத்தம் அதிகம்", "சத்தத்தை அதிகப்படுத்து",
                 "வால்யூம் கூட்டு", "வால்யூம் அதிகப்படுத்து", "ஒலி அதிகப்படுத்து", "ஒலியை கூட்டு"
             )) {
@@ -42,7 +42,7 @@ internal object PhoneControlEngine {
         if (containsAny(
                 text,
                 "volume down", "decrease volume", "turn down volume", "sound decrease", "volume decrease",
-                "make volume lower", "quieter", "volume low", "volume kammi", "satham kammi",
+                "make volume lower", "quieter", "volume low", "decrease media volume", "media volume down", "sound down", "volume konjam decrease", "volume kammi", "satham kammi",
                 "சத்தம் குறை", "சத்தத்தை குறை", "சத்தம் குறைத்துவிடு", "வால்யூம் குறை",
                 "வால்யூம் குறைத்துவிடு", "ஒலி குறை", "ஒலியை குறை"
             )) {
@@ -103,33 +103,42 @@ internal object PhoneControlEngine {
         return try {
             val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val stream = AudioManager.STREAM_MUSIC
-            val current = audio.getStreamVolume(stream)
-            val maximum = audio.getStreamMaxVolume(stream)
-            val minimum = 0
-            val step = (maximum * 0.10f).toInt().coerceAtLeast(1)
-            val target = if (increase) {
-                (current + step).coerceAtMost(maximum)
-            } else {
-                (current - step).coerceAtLeast(minimum)
-            }
+            val before = audio.getStreamVolume(stream)
+            val maximum = audio.getStreamMaxVolume(stream).coerceAtLeast(1)
+            val step = (maximum * 0.15f).toInt().coerceAtLeast(1)
+            val target = if (increase) (before + step).coerceAtMost(maximum) else (before - step).coerceAtLeast(0)
 
-            if (target == current) {
-                if (increase) {
-                    VoiceExecutionResult(true, "Media volume ஏற்கனவே maximum-ல் உள்ளது.")
-                } else {
-                    VoiceExecutionResult(true, "Media volume ஏற்கனவே minimum-ல் உள்ளது.")
-                }
+            if (target == before) {
+                val state = if (increase) "maximum" else "minimum"
+                VoiceExecutionResult(true, "Media volume ஏற்கனவே $state நிலையில் உள்ளது ($before/$maximum).")
             } else {
+                // setStreamVolume requires MODIFY_AUDIO_SETTINGS in AndroidManifest.
                 audio.setStreamVolume(stream, target, AudioManager.FLAG_SHOW_UI)
-                val percent = ((target * 100f) / maximum.coerceAtLeast(1)).toInt()
-                VoiceExecutionResult(
-                    true,
-                    if (increase) "சரி. Media volume அதிகரித்துவிட்டேன். இப்போது சுமார் $percent%."
-                    else "சரி. Media volume குறைத்துவிட்டேன். இப்போது சுமார் $percent%."
-                )
+                var actual = audio.getStreamVolume(stream)
+
+                // Some OEM audio stacks ignore a direct set. Fall back to explicit
+                // stream steps, then read back the actual value before reporting success.
+                if (actual == before) {
+                    val direction = if (increase) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                    repeat(kotlin.math.abs(target - before).coerceAtMost(maximum)) {
+                        audio.adjustStreamVolume(stream, direction, AudioManager.FLAG_SHOW_UI)
+                    }
+                    actual = audio.getStreamVolume(stream)
+                }
+
+                if (actual == before) {
+                    VoiceExecutionResult(true, "Android volume மாற்றத்தை ஏற்கவில்லை. Settings → Sound & vibration-ல் Media volume-ஐச் சரிபார்க்கவும்.")
+                } else {
+                    val percent = ((actual * 100f) / maximum).toInt()
+                    VoiceExecutionResult(
+                        true,
+                        if (increase) "சரி. Media volume அதிகரித்தது. இப்போது $percent% ($actual/$maximum)."
+                        else "சரி. Media volume குறைந்தது. இப்போது $percent% ($actual/$maximum)."
+                    )
+                }
             }
         } catch (_: SecurityException) {
-            VoiceExecutionResult(true, "Media volume-ஐ மாற்ற Android அனுமதி மறுத்தது. Phone volume settings-ஐச் சரிபார்க்கவும்.")
+            VoiceExecutionResult(true, "Media volume மாற்ற அனுமதி கிடைக்கவில்லை. AndroidManifest-ல் MODIFY_AUDIO_SETTINGS permission சேர்க்கப்பட்டுள்ளதா சரிபார்க்கவும்.")
         } catch (_: Exception) {
             VoiceExecutionResult(true, "Media volume-ஐ மாற்ற முடியவில்லை. மீண்டும் முயற்சி செய்யுங்கள்.")
         }
