@@ -117,6 +117,26 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
     // Voice commands are executed locally first. Only normal questions are sent to the Worker.
     // Route BOTH typed chat and spoken transcripts through the same local command engine.
     // Only ordinary conversation/questions are sent to the online AI Worker.
+    var activeSpeechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    // Each microphone tap owns one recognition session. Late callbacks from a
+    // destroyed recognizer must never start a second (fallback) recording session.
+    var recognitionSessionId by remember { mutableIntStateOf(0) }
+
+    fun stopVoiceCapture() {
+        recognitionSessionId++ // invalidate every callback already queued by Android
+        activeSpeechRecognizer?.let { recognizer ->
+            runCatching { recognizer.cancel() }
+            runCatching { recognizer.destroy() }
+        }
+        activeSpeechRecognizer = null
+    }
+
+    fun speakAssistant(text: String) {
+        // One-shot voice mode: speech output must never leave/restart the microphone.
+        stopVoiceCapture()
+        onSpeak(text)
+    }
+
     fun submitChatPrompt(rawText: String, fromVoice: Boolean = false) {
         val prompt = rawText.trim()
         if (prompt.isBlank() || busy) return
@@ -160,26 +180,6 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
 
     fun processVoiceTranscript(spoken: String) {
         submitChatPrompt(spoken, fromVoice = true)
-    }
-
-    var activeSpeechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
-    // Each microphone tap owns one recognition session. Late callbacks from a
-    // destroyed recognizer must never start a second (fallback) recording session.
-    var recognitionSessionId by remember { mutableIntStateOf(0) }
-
-    fun stopVoiceCapture() {
-        recognitionSessionId++ // invalidate every callback already queued by Android
-        activeSpeechRecognizer?.let { recognizer ->
-            runCatching { recognizer.cancel() }
-            runCatching { recognizer.destroy() }
-        }
-        activeSpeechRecognizer = null
-    }
-
-    fun speakAssistant(text: String) {
-        // One-shot voice mode: speech output must never leave/restart the microphone.
-        stopVoiceCapture()
-        onSpeak(text)
     }
 
     fun speechErrorMessage(error: Int): String = when (error) {
