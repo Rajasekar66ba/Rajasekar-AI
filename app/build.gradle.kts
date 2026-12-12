@@ -119,3 +119,4 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+implementation("com.tom-roush:pdfbox-android:2.0.27.0")
