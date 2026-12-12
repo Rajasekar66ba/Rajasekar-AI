@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        launchTab.value = intent?.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner", "Notes") } ?: "Home"
+        launchTab.value = intent?.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner") } ?: "Home"
         tts = TextToSpeech(this) { _ -> }
         setContent { RajasekarApp(initialTab = launchTab.value, onSpeak = { text ->
             val replyLocale = if (text.any { it in '\u0B80'..'\u0BFF' }) {
@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        launchTab.value = intent.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner", "Notes") } ?: "Home"
+        launchTab.value = intent.getStringExtra("open_tab")?.takeIf { it in listOf("Home", "Reminders", "Planner") } ?: "Home"
     }
 
     override fun onDestroy() {
@@ -97,7 +97,7 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Ready") }
-    var voiceLanguage by remember { mutableStateOf(prefs.getString("voice_language", "ta-IN") ?: "ta-IN") }
+    var voiceLanguage by remember { mutableStateOf(prefs.getString("voice_language", "auto") ?: "auto") }
     var messages by remember {
         mutableStateOf(
             prefs.getString("chat", null)?.let { ChatStore.decode(it) }
@@ -105,7 +105,7 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
         )
     }
 
-    BackHandler(enabled = tab == "Reminders" || tab == "Planner" || tab == "Notes") {
+    BackHandler(enabled = tab == "Reminders" || tab == "Planner") {
         tab = "Tools"
     }
 
@@ -263,10 +263,14 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                     // Silence/no-match is a completed user attempt, not a reason to
                     // silently reopen the microphone with the network recognizer.
                     if (error != SpeechRecognizer.ERROR_NO_MATCH &&
-                        error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT &&
-                        useOnDevice && allowFallback) {
-                        status = "On-device voice unavailable. Trying phone speech service…"
-                        startRecognition(useOnDevice = false, allowFallback = false)
+                        error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT && allowFallback) {
+                        if (useOnDevice) {
+                            status = "On-device voice unavailable. Trying phone speech service…"
+                            startRecognition(useOnDevice = false, allowFallback = false)
+                        } else {
+                            status = "Phone speech service unavailable. Trying offline recognition…"
+                            startRecognition(useOnDevice = true, allowFallback = false)
+                        }
                     } else {
                         status = speechErrorMessage(error)
                     }
@@ -275,10 +279,27 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
 
             val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceLanguage)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                // Auto mode leaves the language unset so the recognizer can identify Tamil/English.
+                if (voiceLanguage != "auto") {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceLanguage)
+                }
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                // Android 14+ supports language detection and in-utterance language switching.
+                // These extras are optional: providers without support simply ignore them.
+                if (android.os.Build.VERSION.SDK_INT >= 34 && voiceLanguage == "auto") {
+                    putExtra("android.speech.extra.ENABLE_LANGUAGE_DETECTION", true)
+                    putExtra("android.speech.extra.ENABLE_LANGUAGE_SWITCH", "balanced")
+                    putStringArrayListExtra(
+                        "android.speech.extra.LANGUAGE_DETECTION_ALLOWED_LANGUAGES",
+                        arrayListOf("ta-IN", "en-IN")
+                    )
+                    putStringArrayListExtra(
+                        "android.speech.extra.LANGUAGE_SWITCH_ALLOWED_LANGUAGES",
+                        arrayListOf("ta-IN", "en-IN")
+                    )
+                }
             }
             try {
                 recognizer.startListening(speechIntent)
@@ -293,9 +314,11 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
             }
         }
 
+        // Prefer the phone's primary recognizer for multilingual speech; use on-device
+        // recognition only as a fallback when the primary service itself fails.
         val canUseOnDevice = android.os.Build.VERSION.SDK_INT >= 31 &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        startRecognition(useOnDevice = canUseOnDevice, allowFallback = canUseOnDevice)
+        startRecognition(useOnDevice = false, allowFallback = canUseOnDevice)
     }
 
     DisposableEffect(Unit) {
@@ -347,7 +370,6 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                     "Tools" -> ToolsScreen(onOpen = { tab = it })
                     "Reminders" -> RemindersScreen(onBack = { tab = "Tools" })
                     "Planner" -> PlannerScreen(onBack = { tab = "Tools" })
-                     "Notes" -> NotesScreen()
                     else -> ProfileScreen(
                         speakReplies = prefs.getBoolean("speak_replies", false),
                         onSpeakReplies = { prefs.edit().putBoolean("speak_replies", it).apply() },
@@ -362,7 +384,7 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                 NavigationBar(containerColor = Color(0xFF081A2A), contentColor = Cyan) {
                     listOf("Home", "Chat", "Memory", "Tools", "Profile").forEach { item ->
                         NavigationBarItem(
-                            selected = tab == item || (item == "Tools" && tab in listOf("Reminders", "Planner", "Notes")),
+                            selected = tab == item || (item == "Tools" && tab in listOf("Reminders", "Planner")),
                             onClick = { tab = item },
                             icon = {
                                 Icon(
@@ -464,7 +486,7 @@ private fun HomeScreen(onOpen: (String) -> Unit, onMode: (String) -> Unit, onVoi
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { (name, icon) ->
                             Card(
-                                onClick = { onOpen(if (name == "Reminders" || name == "Planner" || name == "Notes") name else "Tools") },
+                                onClick = { onOpen(if (name == "Reminders" || name == "Planner") name else "Tools") },
                                 modifier = Modifier.weight(1f),
                                 colors = CardDefaults.cardColors(containerColor = Panel),
                                 shape = RoundedCornerShape(14.dp)
@@ -610,7 +632,7 @@ private fun ToolsScreen(onOpen: (String) -> Unit) {
     val names = listOf(
         Triple("Reminders", "Create and manage personal reminders", true),
         Triple("Planner", "Organize tasks, appointments and goals", true),
-        Triple("Notes", "Capture ideas and personal notes", true),
+        Triple("Notes", "Capture ideas and personal notes", false),
         Triple("Finance", "Track income, expenses and budgets", false),
         Triple("Travel", "Plan trips and save itineraries", false),
         Triple("Shopping", "Build personal shopping lists", false),
@@ -661,7 +683,12 @@ private fun ProfileScreen(
         InfoCard("AI reply language", "Tamil or Tanglish → Tamil script; English → English")
         InfoCard("Personal data", "Stored locally in app preferences")
         Text("Voice input language", color = Color.White, fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = voiceLanguage == "auto",
+                onClick = { onVoiceLanguage("auto") },
+                label = { Text("Auto / Mixed") }
+            )
             FilterChip(
                 selected = voiceLanguage == "ta-IN",
                 onClick = { onVoiceLanguage("ta-IN") },
@@ -670,10 +697,10 @@ private fun ProfileScreen(
             FilterChip(
                 selected = voiceLanguage == "en-IN",
                 onClick = { onVoiceLanguage("en-IN") },
-                label = { Text("English / Tanglish") }
+                label = { Text("English") }
             )
         }
-        Text("தமிழில் பேச Tamil தேர்வு செய்யவும். Tanglish / English-ல் பேச English / Tanglish தேர்வு செய்யவும்.", color = Muted, fontSize = 12.sp)
+        Text("Tamil + Tanglish + English கலந்து பேச Auto / Mixed தேர்வு செய்யவும். தனி மொழிக்கு Tamil அல்லது English தேர்வு செய்யலாம்.", color = Muted, fontSize = 12.sp)
         Text("Voice commands: ‘Jarvis reminder set pannu’, ‘naalaikku kaalai 7 mani ku ezhuppu’, ‘planner la task add pannu’, ‘pending tasks sollu’, ‘stop alarm’. Unknown questions are sent to Bestie AI and spoken back.", color = Muted, fontSize = 12.sp)
         Text("Voice control starts when you tap the microphone. Always-listening ‘Hey Jarvis’ wake word is a later phase.", color = Muted, fontSize = 11.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
