@@ -126,7 +126,10 @@ internal object VoiceCommandParser {
         defaultMorning: Boolean = false,
         nowMillis: Long = System.currentTimeMillis()
     ): VoiceTimeResult {
-        val text = raw.lowercase(Locale.ROOT)
+        // Android speech recognition may return dotted meridiem forms such as
+        // "1:53 a.m." / "7 p.m.". Normalize these before time detection so
+        // they are treated exactly like the standard AM/PM forms.
+        val text = normalizeMeridiem(raw)
 
         // Relative reminders: "in 10 minutes", "45 mins later", "2 hours-la",
         // and Tamil/Tanglish forms such as "10 நிமிடத்தில்" / "2 மணி நேரத்தில்".
@@ -298,7 +301,7 @@ internal object VoiceCommandParser {
                 "பணி சேர்", "வேலை சேர்", "திட்டத்தில் பணி", "சேர்", "ஆட் பண்ணு"
             )
         }
-        var title = stripCommandPhrases(raw, commandPhrases)
+        var title = stripCommandPhrases(normalizeMeridiem(raw), commandPhrases)
         title = title.replace(numericTime, " ")
         val removable = listOf(
             "tomorrow", "day after tomorrow", "today", "naalaikku", "nalai", "inniku", "indru",
@@ -317,6 +320,13 @@ internal object VoiceCommandParser {
         title = title.replace(Regex("\\s+"), " ").trim(' ', '.', ',', '!', '?', ':', ';', '-', '"', '\'')
         return title
     }
+
+    private fun normalizeMeridiem(value: String): String = value
+        .lowercase(Locale.ROOT)
+        .replace(Regex("(?i)\\ba\\s*\\.\\s*m\\.?"), "am")
+        .replace(Regex("(?i)\\bp\\s*\\.\\s*m\\.?"), "pm")
+        .replace(Regex("(?i)\\ba\\s+m\\b"), "am")
+        .replace(Regex("(?i)\\bp\\s+m\\b"), "pm")
 
     private fun stripCommandPhrases(raw: String, phrases: List<String>): String {
         var result = raw
