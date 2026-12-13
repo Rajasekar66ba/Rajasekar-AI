@@ -22,6 +22,14 @@ internal object VoiceCommandEngine {
     fun execute(context: Context, spokenText: String): VoiceExecutionResult {
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(VOICE_PREFS, Context.MODE_PRIVATE)
+
+        // Execute Android phone actions before parsing reminders/tasks or sending
+        // unknown text to the online AI. This connects the phone-control module
+        // to the same path used by both typed chat and voice transcripts.
+        PhoneControlEngine.execute(appContext, spokenText)?.let { phoneResult ->
+            if (phoneResult.handled) return phoneResult
+        }
+
         val command = VoiceCommandParser.parse(spokenText)
 
         if (command.type == VoiceCommandType.CANCEL_PENDING) {
