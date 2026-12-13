@@ -214,6 +214,7 @@ internal object VoiceCommandEngine {
     private fun tabOpeningMessage(tab: String): String = when (tab) {
         "Reminders" -> "நினைவூட்டல்கள் பகுதியைத் திறக்கிறேன்."
         "Planner" -> "Planner பகுதியைத் திறக்கிறேன்."
+        "Notes" -> "உங்கள் Notes பகுதியைத் திறக்கிறேன்."
         "Tools" -> "கருவிகள் பகுதியைத் திறக்கிறேன்."
         "Home" -> "முகப்புப் பக்கத்தைத் திறக்கிறேன்."
         "Chat" -> "Chat பகுதியைத் திறக்கிறேன்."
