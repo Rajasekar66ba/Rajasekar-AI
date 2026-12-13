@@ -4,6 +4,7 @@
 <action android:name="android.speech.RecognitionService"/>
 </intent>
 <!--
+
  Allows discovery of apps that expose a normal launcher icon. 
 -->
 <intent>
