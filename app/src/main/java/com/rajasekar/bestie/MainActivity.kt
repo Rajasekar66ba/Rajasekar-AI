@@ -2,6 +2,7 @@ package com.rajasekar.bestie
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognizerIntent
@@ -104,6 +105,9 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                 ?: listOf(ChatMessage("assistant", "வணக்கம்! என்ன உதவி வேண்டும்?"))
         )
     }
+    var pendingWhatsAppDraft by remember { mutableStateOf<WhatsAppDraft?>(null) }
+    var matchingWhatsAppContacts by remember { mutableStateOf<List<WhatsAppContact>>(emptyList()) }
+    var selectedWhatsAppContact by remember { mutableStateOf<WhatsAppContact?>(null) }
 
     BackHandler(enabled = tab == "Reminders" || tab == "Planner" || tab == "Notes") {
         tab = "Tools"
@@ -112,6 +116,36 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
     fun persistChat(updated: List<ChatMessage>) {
         messages = updated
         prefs.edit().putString("chat", ChatStore.encode(updated)).apply()
+    }
+
+    fun appendAssistantMessage(text: String) {
+        persistChat(messages + ChatMessage("assistant", text))
+    }
+
+    fun resolveWhatsAppContacts(draft: WhatsAppDraft) {
+        val matches = runCatching {
+            WhatsAppAssistant.findContacts(context, draft.recipient)
+        }.getOrDefault(emptyList())
+        matchingWhatsAppContacts = matches
+        selectedWhatsAppContact = if (matches.size == 1) matches.first() else null
+        if (matches.isEmpty()) {
+            appendAssistantMessage("‘${draft.recipient}’ என்ற பெயரில் phone contact கிடைக்கவில்லை. Contact-ஐச் சேமித்துள்ள பெயரைச் சரிபார்த்து மீண்டும் சொல்லுங்கள்.")
+            pendingWhatsAppDraft = null
+        } else if (matches.size > 1) {
+            appendAssistantMessage("‘${draft.recipient}’ என்ற பெயரில் பல contacts கிடைத்துள்ளன. சரியான contact-ஐத் தேர்ந்தெடுக்கவும்.")
+        }
+    }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val draft = pendingWhatsAppDraft
+        if (granted && draft != null) {
+            resolveWhatsAppContacts(draft)
+        } else if (!granted) {
+            appendAssistantMessage("WhatsApp-ல் சரியான நபரைத் தேட Contacts அனுமதி தேவை. Android permission-ஐ அனுமதித்த பிறகு மீண்டும் முயற்சிக்கவும்.")
+            pendingWhatsAppDraft = null
+        }
     }
 
     // Voice commands are executed locally first. Only normal questions are sent to the Worker.
@@ -154,6 +188,37 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
             status = "Ready"
             if (fromVoice || prefs.getBoolean("speak_replies", false)) {
                 speakAssistant(commandResult.response)
+            }
+            return
+        }
+
+        // Dynamic WhatsApp requests are parsed by the configured AI Worker, then
+        // resolved against the user's contacts and shown for confirmation.
+        if (WhatsAppAssistant.looksLikeMessageRequest(prompt)) {
+            persistChat(updated)
+            busy = true
+            status = "Preparing WhatsApp message"
+            scope.launch {
+                val parsed = Api.ask(
+                    context,
+                    listOf(ChatMessage("user", prompt)),
+                    "WhatsAppAction"
+                )
+                val draft = WhatsAppAssistant.parseDraft(parsed)
+                busy = false
+                status = "Ready"
+                if (draft == null) {
+                    appendAssistantMessage("யாருக்கு message அனுப்ப வேண்டும், என்ன சொல்ல வேண்டும் என்பதைத் தெளிவாகச் சொல்லுங்கள். இன்னும் message அனுப்பப்படவில்லை.")
+                } else {
+                    pendingWhatsAppDraft = draft
+                    selectedWhatsAppContact = null
+                    matchingWhatsAppContacts = emptyList()
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                        resolveWhatsAppContacts(draft)
+                    } else {
+                        contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    }
+                }
             }
             return
         }
@@ -407,6 +472,87 @@ private fun RajasekarApp(initialTab: String, onSpeak: (String) -> Unit) {
                     }
                 }
             }
+        }
+
+        val draftForDialog = pendingWhatsAppDraft
+        val chosenContact = selectedWhatsAppContact
+        if (draftForDialog != null && matchingWhatsAppContacts.size > 1 && chosenContact == null) {
+            AlertDialog(
+                onDismissRequest = {
+                    pendingWhatsAppDraft = null
+                    matchingWhatsAppContacts = emptyList()
+                },
+                title = { Text("Choose contact") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("‘${draftForDialog.recipient}’ என்ற பெயரில் பல contacts உள்ளன.")
+                        matchingWhatsAppContacts.forEach { contact ->
+                            TextButton(
+                                onClick = { selectedWhatsAppContact = contact },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(contact.displayName, color = Color.White)
+                                    Text(contact.phoneNumber, color = Muted, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = {
+                        pendingWhatsAppDraft = null
+                        matchingWhatsAppContacts = emptyList()
+                    }) { Text("Cancel") }
+                }
+            )
+        }
+
+        if (draftForDialog != null && chosenContact != null) {
+            AlertDialog(
+                onDismissRequest = {
+                    pendingWhatsAppDraft = null
+                    matchingWhatsAppContacts = emptyList()
+                    selectedWhatsAppContact = null
+                },
+                title = { Text("Confirm WhatsApp message") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("To: ${chosenContact.displayName} (${chosenContact.phoneNumber})")
+                        Text("Message:")
+                        Text(draftForDialog.message, color = Cyan)
+                        Text(
+                            "Continue opens WhatsApp with this text filled in. You must tap Send in WhatsApp to send it.",
+                            color = Muted,
+                            fontSize = 12.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val digits = chosenContact.phoneNumber.filter(Char::isDigit)
+                        val url = Uri.parse("https://wa.me/$digits?text=${Uri.encode(draftForDialog.message)}")
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, url))
+                            appendAssistantMessage("WhatsApp-ல் ${chosenContact.displayName} chat-ஐ message தயார் செய்து திறந்துவிட்டேன். அனுப்ப WhatsApp-ல் Send அழுத்துங்கள்.")
+                        } catch (_: Exception) {
+                            appendAssistantMessage("WhatsApp chat-ஐ திறக்க முடியவில்லை. WhatsApp install செய்யப்பட்டுள்ளதா, contact number சரியாக உள்ளதா சரிபார்க்கவும்.")
+                        }
+                        pendingWhatsAppDraft = null
+                        matchingWhatsAppContacts = emptyList()
+                        selectedWhatsAppContact = null
+                    }) { Text("Open WhatsApp") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        pendingWhatsAppDraft = null
+                        matchingWhatsAppContacts = emptyList()
+                        selectedWhatsAppContact = null
+                        appendAssistantMessage("சரி. WhatsApp message ரத்து செய்யப்பட்டது; எதுவும் அனுப்பப்படவில்லை.")
+                    }) { Text("Cancel") }
+                }
+            )
         }
     }
 }
