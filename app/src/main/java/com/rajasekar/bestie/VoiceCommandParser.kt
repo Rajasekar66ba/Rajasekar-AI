@@ -65,6 +65,16 @@ internal object VoiceCommandParser {
             return VoiceCommand(VoiceCommandType.STOP_ALARM)
         }
 
+        // Notes navigation is checked before reminder/task routing so mixed Tamil/Tanglish
+        // requests such as "enna notes", "notes sollu" and "note open pannu" open Notes.
+        val notesTab = requestedTab(text)
+        if (notesTab == "Notes" && (
+                containsAny(text, "open", "show", "go to", "note on", "notes sollu", "note sollu", "என்ன notes", "என் notes", "குறிப்புகள் காட்டு", "குறிப்புகள் திற", "குறிப்புகளை காட்டு", "குறிப்புகள் சொல்லு", "குறிப்புகள்") ||
+                text.trim() in listOf("notes", "note", "my notes", "என் குறிப்புகள்", "குறிப்புகள்")
+            )) {
+            return VoiceCommand(VoiceCommandType.OPEN_TAB, tab = "Notes")
+        }
+
         if (isReminderListRequest(text)) return VoiceCommand(VoiceCommandType.LIST_REMINDERS, tab = "Reminders")
         if (isTaskListRequest(text)) return VoiceCommand(VoiceCommandType.LIST_TASKS, tab = "Planner")
 
@@ -255,6 +265,7 @@ internal object VoiceCommandParser {
         )
 
     private fun requestedTab(text: String): String? = when {
+        containsAny(text, "notes", "note", "my notes", "என் notes", "என்ன notes", "குறிப்பு", "குறிப்புகள்", "குறிப்பை", "குறிப்புகளை") -> "Notes"
         containsAny(text, "reminders", "reminder", "நினைவூட்டல்", "நினைவூட்டல்கள்") -> "Reminders"
         containsAny(text, "planner", "பிளானர்", "திட்டமிடல்", "பணிகள்") -> "Planner"
         containsAny(text, "tools", "கருவிகள்") -> "Tools"
