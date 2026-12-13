@@ -82,6 +82,13 @@ internal object PhoneControlEngine {
         }
         if (app != null) return launchApp(context, app.packageName, app.names.first())
 
+        // Discover any other user-launchable app installed on this device.
+        // This keeps the command engine useful without maintaining a hard-coded app list.
+        if (hasOpenVerb) {
+            val dynamicResult = launchDiscoveredApp(context, text)
+            if (dynamicResult != null) return dynamicResult
+        }
+
         return null
     }
 
@@ -172,6 +179,54 @@ internal object PhoneControlEngine {
             VoiceExecutionResult(true, "$label திறக்க Android அனுமதி கிடைக்கவில்லை.")
         } catch (_: Exception) {
             VoiceExecutionResult(true, "$label திறக்க முடியவில்லை. மீண்டும் முயற்சி செய்யுங்கள்.")
+        }
+    }
+
+
+    private fun launchDiscoveredApp(context: Context, command: String): VoiceExecutionResult? {
+        val appName = command
+            .replace(Regex("^(please\\s+)?(open|launch|start|run|ஓபன்|திற|திறந்து விடு)\\s+"), "")
+            .replace(Regex("^(the|my|app)\\s+"), "")
+            .replace(Regex("\\s+(app|application)$"), "")
+            .trim()
+        if (appName.isBlank()) return null
+
+        return try {
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val launchables = context.packageManager.queryIntentActivities(launcherIntent, 0)
+                .mapNotNull { info ->
+                    val activity = info.activityInfo ?: return@mapNotNull null
+                    val label = info.loadLabel(context.packageManager)?.toString()?.trim().orEmpty()
+                    if (label.isBlank() || activity.packageName == context.packageName) null
+                    else Triple(label, activity.packageName, activity.name)
+                }
+                .distinctBy { it.second }
+
+            fun key(value: String) = normalize(value)
+            val requested = key(appName)
+            val exact = launchables.filter { key(it.first) == requested }
+            val matches = if (exact.isNotEmpty()) exact else launchables.filter {
+                val label = key(it.first)
+                label.startsWith(requested) || label.contains(requested)
+            }
+
+            if (matches.isEmpty()) {
+                VoiceExecutionResult(true, "$appName என்ற app இந்த phone-ல் கிடைக்கவில்லை. App பெயரைச் சரிபார்க்கவும்.")
+            } else if (matches.size > 1) {
+                val choices = matches.take(3).joinToString(", ") { it.first }
+                VoiceExecutionResult(true, "பல apps பொருந்துகின்றன: $choices. முழு app பெயரைச் சொல்லுங்கள்.")
+            } else {
+                val match = matches.first()
+                val intent = context.packageManager.getLaunchIntentForPackage(match.second)
+                    ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(match.second, match.third)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                VoiceExecutionResult(true, "${match.first} திறக்கிறேன்.")
+            }
+        } catch (_: SecurityException) {
+            VoiceExecutionResult(true, "$appName திறக்க Android அனுமதி கிடைக்கவில்லை.")
+        } catch (_: Exception) {
+            VoiceExecutionResult(true, "$appName app-ஐ திறக்க முடியவில்லை. மீண்டும் முயற்சி செய்யுங்கள்.")
         }
     }
 
