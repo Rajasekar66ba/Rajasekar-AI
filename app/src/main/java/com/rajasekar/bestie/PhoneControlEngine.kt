@@ -161,14 +161,17 @@ internal object PhoneControlEngine {
     private fun launchIntent(context: Context, intent: Intent, label: String, tamil: String): VoiceExecutionResult {
         return try {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (intent.resolveActivity(context.packageManager) == null) {
-                VoiceExecutionResult(true, "$label திறக்க முடியவில்லை. இந்த phone-ல் அந்த வசதி கிடைக்கவில்லை.")
-            } else {
-                context.startActivity(intent)
-                VoiceExecutionResult(true, tamil)
-            }
+            // Start the activity directly. resolveActivity() can return null on
+            // newer Android versions when package visibility hides the handler,
+            // even though Android is still able to launch the system activity.
+            context.startActivity(intent)
+            VoiceExecutionResult(true, tamil)
+        } catch (_: android.content.ActivityNotFoundException) {
+            VoiceExecutionResult(true, "$label திறக்க முடியவில்லை. இந்த phone-ல் அந்த வசதி கிடைக்கவில்லை.")
+        } catch (_: SecurityException) {
+            VoiceExecutionResult(true, "$label திறக்க Android அனுமதி கிடைக்கவில்லை.")
         } catch (_: Exception) {
-            VoiceExecutionResult(true, "$label திறக்க முடியவில்லை. Android permission அல்லது system settings-ஐச் சரிபார்க்கவும்.")
+            VoiceExecutionResult(true, "$label திறக்க முடியவில்லை. மீண்டும் முயற்சி செய்யுங்கள்.")
         }
     }
 
